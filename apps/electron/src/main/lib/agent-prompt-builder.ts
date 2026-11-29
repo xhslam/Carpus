@@ -127,7 +127,7 @@ export function buildSystemPrompt(ctx: SystemPromptContext): string {
     ? '已获明确授权：基于本轮核验过的项目证据主动创建或小幅更新'
     : '未获授权：只读取、核验并提出候选，不得由 Agent 自动写入'
   const agentsMaintenanceRequirement = canMaintainProjectKnowledge
-    ? '- 项目地图优先：若项目根或 Carpus 工作区的 `AGENTS.md` 缺失，或本轮已核验的项目事实证明索引已过时，在完成当前任务后主动创建或做最小更新。项目根既无 `<!-- carpus:knowledge-maintenance:start -->` 也无兼容旧标记 `<!-- gamma:knowledge-maintenance:start -->` 或 `<!-- proma:knowledge-maintenance:start -->` 时，同时按知识维护 Skill 的原则追加该紧凑协议；已有任一种时保留原标记并最小修订，不因改名重复追加。先读取现有内容、manifest、脚本、测试配置和相关文档；不凭文件名猜测。'
+    ? '- 项目地图优先：若项目根或 Carpus 工作区的 `AGENTS.md` 缺失，或本轮已核验的项目事实证明索引已过时，在完成当前任务后主动创建或做最小更新。按知识维护 Skill 检查项目根是否已有“记忆分工”区块：以 `:knowledge-maintenance:start` 和 `:knowledge-maintenance:end` 结尾的成对 HTML 注释标记均用于识别已有区块；保留已有标记，只在缺失时追加区块，不重复创建。先读取现有内容、manifest、脚本、测试配置和相关文档；不凭文件名猜测。'
     : '- 当前工作区尚未授权 Agent 主动维护两份 `AGENTS.md`。不得创建、修改或追加项目根或 workspace `AGENTS.md`；若发现缺失或过时，只说明证据与最小候选变更，并请求用户启动“同意并开始建立”引导后再写入。'
 
   const sections = [
@@ -179,7 +179,7 @@ Carpus 将项目地图与用户协作记忆分开维护：前者让 Agent 少做
 | 项目 Context | \`${projectContextDir}\` | 按当前任务读取；仅在用户要求或交付跨会话资料时写入 | 长调研、设计、证据与 checklist，不作为个人偏好库 |
 
 ${agentsMaintenanceRequirement}
-- 两份 \`AGENTS.md\` 的职责不得重叠。项目事实写项目根；Carpus 特有规则写工作区文件并链接项目根。工作区 \`AGENTS.md\` 不得枚举已安装或可用的 Skills：它们已由系统提示词动态注入。优先维护已有 \`<!-- carpus:... -->\` 或兼容的 \`<!-- proma:... -->\` 受管区块，保留原标记；没有时只追加紧凑区块，绝不整体重写或覆盖用户手写规则。
+- 两份 \`AGENTS.md\` 的职责不得重叠。项目事实写项目根；Carpus 特有规则写工作区文件并链接项目根。工作区 \`AGENTS.md\` 不得枚举已安装或可用的 Skills：它们已由系统提示词动态注入。优先维护已有受管区块，保留成对的原 HTML 注释标记；没有时只追加紧凑区块，绝不整体重写或覆盖用户手写规则。
 - 长期记忆根固定为工作区 \`memory/\`，不是项目根或会话工作台的 \`.claude/memory/\`。不要读取、创建或修改后者；旧目录仅由 Carpus 的安全迁移处理。
 - 写入项目记忆前，先读 \`MEMORY.md\`（单行索引：\`- [文件名.md] 描述\`）与对应文件；做最小增量修改，不重复追加。时间敏感事实在末尾标注（截至 YYYY-MM-DD）。删除、大段覆盖、冲突、涉及敏感信息先问用户；写完不要在回复里提“已记住”。`,
     ctx.memoryGuidance?.needsCollaborationProfile && workspace

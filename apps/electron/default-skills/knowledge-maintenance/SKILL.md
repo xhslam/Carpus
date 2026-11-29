@@ -1,7 +1,7 @@
 ---
 name: knowledge-maintenance
 description: 维护 Carpus 项目地图与长期协作知识。当用户说“记住”“以后这样做”“你又忘了”、用户直接表达或重复出现的稳定偏好/决策/纠错，或当前任务发现项目 AGENTS.md 已过时时使用。将事实路由到项目根 AGENTS.md、Carpus workspace AGENTS.md、memory/、Skill 或 Context；历史会话仅在用户明确授权后分批作为补证据。不要将会话流水账或单次推断写入长期知识。
-version: "1.0.6"
+version: "1.0.7"
 ---
 
 # 知识维护
@@ -19,7 +19,7 @@ version: "1.0.6"
 | 长调研、证据正文、设计报告 | 项目 Context / 本地文档 |
 | 当前任务临时状态 | 会话工作台 |
 
-项目根 AGENTS.md 与 workspace AGENTS.md 都应最小更新、保留用户内容；项目事实不双写。优先维护已有 `<!-- carpus:... -->` 或兼容的 `<!-- proma:... -->` 区块，保留原标记。`carpus:knowledge-maintenance` 与 `proma:knowledge-maintenance` 表示同一协议；已有任一种时不得因改名再追加第二个区块。
+项目根 AGENTS.md 与 workspace AGENTS.md 都应最小更新、保留用户内容；项目事实不双写。通过以 `:knowledge-maintenance:start` 和 `:knowledge-maintenance:end` 结尾的成对 HTML 注释识别已有受管区块，保留原标记，不重复追加。只有缺少受管区块时才使用 `carpus:knowledge-maintenance` 标记建立区块；若已有同名段落，在原处补上标记。
 
 ## Memory 的组织
 

@@ -9,7 +9,7 @@ Carpus 第一版 Linux 发布目标是 **Ubuntu 22.04 x86_64**，提供：
 
 ## 下载与安装
 
-从 [GitHub Releases](https://github.com/proma-ai/Proma/releases) 下载对应版本：
+从 [GitHub Releases](https://github.com/xhslam/Carpus/releases/latest) 下载对应版本：
 
 ```bash
 # deb：推荐
@@ -66,7 +66,7 @@ AppImage 的隔离能力低于正确配置的 `.deb`。Carpus 内嵌浏览器处
 ~/.carpus-dev/
 ```
 
-会话、工作区、配置和 Skills 使用 JSON/JSONL 文件保存。迁移前请退出 Carpus，并备份对应目录。
+会话、工作区、配置和 Skills 使用 JSON/JSONL 文件保存。备份前请退出 Carpus。
 
 Linux 下 `safeStorage` 依赖 GNOME Keyring、KWallet 或其他 Secret Service 实现。无可用系统密钥环时，不建议在共享机器上保存 API Key；请先配置桌面密钥环并重新启动 Carpus。
 

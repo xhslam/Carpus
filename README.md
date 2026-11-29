@@ -37,8 +37,6 @@ Carpus 把 [Pi Coding Agent SDK](https://github.com/earendil-works/pi/tree/main/
 
 当前 GitHub Release 的 macOS 安装包使用临时签名，未经过 Apple 公证；自动更新安装尚未验证。请以各版本发布说明为准。
 
-**从 Gamma 或 Proma 迁移。** 首次启动 Carpus 前先退出旧版应用。Carpus 会尝试把受管数据复制到 `~/.carpus/`，原目录可用作备份。若 Gamma 和 Proma 同时存在，优先迁移 Gamma。若 Carpus 中已有数据，迁移会停止，避免覆盖。
-
 ## 快速开始
 
 1. **配置模型。** 打开「设置 → 模型配置」，新建渠道，按渠道填写 API Key 或完成授权登录，然后启用要用的模型。
@@ -118,6 +116,6 @@ bun run dev
 
 欢迎通过 [GitHub Issues](https://github.com/xhslam/Carpus/issues) 报告问题。附上 Carpus 版本、操作系统和复现步骤，并请勿附上 API Key 或私人会话内容。
 
-感谢 [Pi](https://github.com/earendil-works/pi) 提供 Agent SDK，以及 [Proma](https://github.com/proma-ai/Proma) 提供早期的桌面应用基础。
+感谢 [Pi](https://github.com/earendil-works/pi) 提供 Agent SDK，以及早期桌面应用的上游贡献者。
 
 Carpus 社区版按 [AGPL-3.0](./LICENSE) 开源。需要另行商业授权可联系 [gan798798@qq.com](mailto:gan798798@qq.com)。向本项目提交 Pull Request 即视为同意将所贡献代码以 AGPL-3.0 及未来商业许可授权给项目维护者。

@@ -18,7 +18,7 @@ describe('Carpus Git / PR 归因', () => {
     expect(section).toContain(CARPUS_COMMIT_TRAILER)
     expect(section).toContain(CARPUS_PR_ATTRIBUTION)
     expect(section.match(/https:\/\//g)).toHaveLength(1)
-    expect(section).not.toMatch(/proma/i)
+    expect(section).not.toMatch(/gamma|proma/i)
   })
 
   test('Given 用户明确关闭归因 When 构建 Agent 指令 Then 保留关闭决定且不注入项目链接或 trailer', () => {
@@ -29,6 +29,6 @@ describe('Carpus Git / PR 归因', () => {
     expect(section).toContain('用户已关闭 Carpus 标识')
     expect(section).not.toContain(CARPUS_GITHUB_URL)
     expect(section).not.toContain(CARPUS_COMMIT_TRAILER)
-    expect(section).not.toMatch(/proma/i)
+    expect(section).not.toMatch(/gamma|proma/i)
   })
 })

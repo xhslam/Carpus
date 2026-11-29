@@ -12,11 +12,11 @@ Carpus 现在已经具备 Agent 会话、工作区 Skills/MCP、本地 JSON/JSON
 
 - Claude Agent SDK / Claude Code 的内置能力：`CronCreate` / `CronList` / `CronDelete`、`Monitor`、Desktop scheduled tasks、Routines、Hooks、custom MCP tools。
 - Carpus 早期 proactive 设计探索：Proactive Jobs、Silent Watchdog、Persistent Goal、Session Recall、Skill Curator、Event Hooks。
-- 外置实验插件 [Proma_Proactive](https://github.com/SheldonLiu0412/Proma_Proactive)：`memory-init`、`memory-daily`、`memory-search`、`memory-edit`、`memory-runner.mjs`、本地 `.memory/` 数据结构。
+- 外置实验插件原型：`memory-init`、`memory-daily`、`memory-search`、`memory-edit`、`memory-runner.mjs`、本地 `.memory/` 数据结构。
 
 核心判断：
 
-Claude 内置 Cron/Monitor 可以兼容和展示，但不应成为 Carpus 的长期调度核心。Carpus 需要自己的 durable Scheduler/Monitor，并把 `Proma_Proactive` 产品化为第一个官方级 proactive plugin/routine 样板。
+Claude 内置 Cron/Monitor 可以兼容和展示，但不应成为 Carpus 的长期调度核心。Carpus 需要自己的 durable Scheduler/Monitor，并把 记忆插件原型 产品化为第一个官方级 proactive plugin/routine 样板。
 
 ## 2. 产品目标
 
@@ -34,7 +34,7 @@ Carpus 应该让用户感知到：
 
 1. 建立 Carpus 自己的 durable scheduler，而不是依赖 Claude session-scoped Cron。
 2. 建立统一的 proactive run 模型：所有 schedule、monitor、manual run 都产出可追踪的 `TaskRun`。
-3. 支持 plugin/routine 声明，让 `Proma_Proactive` 这类外置能力可被 Carpus 安装、配置、调度、审计。
+3. 支持 plugin/routine 声明，让 记忆插件原型 这类外置能力可被 Carpus 安装、配置、调度、审计。
 4. 用 in-process MCP tools 暴露 Carpus 的 Scheduler/Monitor/Memory 能力给 Agent。
 5. 将主动推荐做成产品级 UI，而不是靠 prompt 或隐藏设置。
 
@@ -636,11 +636,11 @@ Markdown 文件是兼容导入路径。Proactive Memory Service 在读取 snapsh
 - 作为 `sourceType = sdk_memory_file`、`status = active` 的记忆进入看板。
 - 如果用户已经在看板里编辑过该条记忆，且编辑时间晚于文件 mtime，则保留看板编辑。
 
-## 8. Proma_Proactive 插件化设计
+## 8. 记忆插件化设计
 
 ### 8.1 当前插件价值
 
-`Proma_Proactive` 已经验证：
+记忆插件原型 已经验证：
 
 - 可以从 Carpus 本地 `agent-sessions.json`、`conversations.json` 和 JSONL 中收集会话。
 - 可以把记忆整理拆成 Skill workflow。
@@ -1220,7 +1220,7 @@ Scenario: Stop a runaway proactive run
 
 范围：
 
-- 将 `Proma_Proactive` 改造成 `carpus-memory` 插件。
+- 将 记忆插件原型 改造成 `carpus-memory` 插件。
 - 注册 `memory-daily` routine。
 - 接入 `memory-daily` schedule。
 - Daily run 输出 summary 和 pending approvals。
@@ -1299,7 +1299,7 @@ Scenario: Stop a runaway proactive run
 ## 16. 待决策问题
 
 1. 一级入口命名：`Proactive`、`自动协作`、`Today`、还是 `Tasks`？
-2. `Proma_Proactive` 是否直接迁入主仓库，还是保持外置但用插件 manifest 安装？
+2. 记忆插件原型 是否直接迁入主仓库，还是保持外置但用插件 manifest 安装？
 3. Memory 写入默认策略：全部审批，还是低风险日志自动写入、profile/correction 审批？
 4. 是否第一阶段支持 webhook monitor？
 5. 飞书通知是否作为 Proactive 的默认通知渠道之一？
@@ -1312,7 +1312,7 @@ Scenario: Stop a runaway proactive run
 1. 先补齐 UI 层的 `Monitor` 工具映射和 Cron/Monitor 展示一致性。
 2. 新增 `Proactive Center` 的 Today/Schedules/Runs 静态页面骨架。
 3. 实现本地 `SchedulerService` 和 `TaskRun` 存储。
-4. 把 `Proma_Proactive` 的 `memory-daily` 注册为第一个 routine。
+4. 把 记忆插件原型 的 `memory-daily` 注册为第一个 routine。
 5. 为 Daily Memory 创建 BDD 测试和一个端到端 smoke flow。
 
 第一条真正可感知的用户价值应是：
@@ -1328,4 +1328,3 @@ Scenario: Stop a runaway proactive run
 - Claude Desktop scheduled tasks: https://code.claude.com/docs/en/desktop-scheduled-tasks
 - Claude Agent SDK custom tools: https://code.claude.com/docs/en/agent-sdk/custom-tools
 - Claude Agent SDK hooks: https://code.claude.com/docs/en/agent-sdk/hooks
-- Proma_Proactive: https://github.com/SheldonLiu0412/Proma_Proactive
