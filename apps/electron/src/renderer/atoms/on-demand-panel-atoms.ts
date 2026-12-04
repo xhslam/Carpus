@@ -15,6 +15,7 @@ import {
   agentSideTemporaryAgentMapAtom,
   fileBrowserAutoRevealAtom,
   getExplorationSidePanelTab,
+  restoreChangesAfterPreviewAtomFamily,
   agentSessionsAtom,
 } from '@/atoms/agent-atoms'
 import { applyOpenPreview } from '@/components/diff/preview-opener'
@@ -60,6 +61,8 @@ export const onDemandPanelStateAtom = atom<OnDemandState>((get) => {
 export const toggleOnDemandOverlayAtom = atom(
   null,
   (get, set, tab: OnDemandOverlayTab) => {
+    const currentSessionId = get(currentAgentSessionIdAtom)
+    if (currentSessionId) set(restoreChangesAfterPreviewAtomFamily(currentSessionId), false)
     const currentState = get(onDemandPanelStateAtom)
     const next = transitionRightPanelState(currentState, { type: 'TOGGLE_OVERLAY', tab })
 
@@ -82,7 +85,9 @@ export const toggleOnDemandOverlayAtom = atom(
 /** 手动关闭按需浮层并记住收起状态 */
 export const closeOnDemandOverlayAtom = atom(
   null,
-  (_get, set) => {
+  (get, set) => {
+    const currentSessionId = get(currentAgentSessionIdAtom)
+    if (currentSessionId) set(restoreChangesAfterPreviewAtomFamily(currentSessionId), false)
     set(activeOnDemandOverlayAtom, null)
     set(onDemandOverlayPreferenceAtom, null)
   },
@@ -90,6 +95,7 @@ export const closeOnDemandOverlayAtom = atom(
 
 export interface OpenInBigPanelParams {
   tab?: AgentSidePanelTab
+  sourceOverlay?: 'changes'
   target?: string | PreviewFile | { branchSessionId: string; sourceMessageId?: string; sourceLabel?: string } | null
 }
 
@@ -108,11 +114,15 @@ export const openInBigPanelAtom = atom(
     const sessionId = get(currentAgentSessionIdAtom)
     if (!sessionId) return
 
-    // 1. 关闭 S1
-    set(activeOnDemandOverlayAtom, null)
-
     const tab = params?.tab
     const target = params?.target
+    // 只有从「改动」列表进入文件预览，才在工作区关闭时回到列表。
+    if (params?.sourceOverlay === 'changes' && get(activeOnDemandOverlayAtom) === 'changes'
+      && target && typeof target === 'object' && 'filePath' in target) {
+      set(restoreChangesAfterPreviewAtomFamily(sessionId), true)
+    }
+    // 1. 暂时隐藏 S1，避免和工作区挤在一起。
+    set(activeOnDemandOverlayAtom, null)
 
     // 2. 处理 PreviewFile 目标（保留 sessionPath/dirPath/gitRoot/baseRef/readOnly/previewOnly）
     if (target && typeof target === 'object' && 'filePath' in target) {

@@ -546,13 +546,23 @@ export const agentSidePanelOpenMapAtom = atomWithStorage<Record<string, boolean>
   { getOnInit: true },
 )
 
+/** 从「改动」列表打开文件时，仅在本会话保留一次返回列表的状态。 */
+export const restoreChangesAfterPreviewAtomFamily = atomFamily((_sessionId: string) => atom(false))
+
 /** 指定 Agent 会话的侧面板开关。 */
 export const agentSidePanelOpenAtomFamily = atomFamily((sessionId: string) => atom(
   (get) => get(agentSidePanelOpenMapAtom)[sessionId] ?? false,
   (get, set, isOpen: boolean) => {
+    const isCurrentSession = get(currentAgentSessionIdAtom) === sessionId
+    const wasOpen = get(agentSidePanelOpenMapAtom)[sessionId] === true
     set(agentSidePanelOpenMapAtom, (previous) => ({ ...previous, [sessionId]: isOpen }))
-    if (isOpen && get(currentAgentSessionIdAtom) === sessionId) {
+    if (isOpen && isCurrentSession) {
       set(activeOnDemandOverlayAtom, null)
+    } else if (!isOpen && get(restoreChangesAfterPreviewAtomFamily(sessionId))) {
+      set(restoreChangesAfterPreviewAtomFamily(sessionId), false)
+      if (wasOpen && isCurrentSession && get(activeOnDemandOverlayAtom) === null) {
+        set(activeOnDemandOverlayAtom, 'changes')
+      }
     }
   },
 ))

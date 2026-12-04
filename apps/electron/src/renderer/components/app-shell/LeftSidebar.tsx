@@ -2825,9 +2825,10 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
                 <Plus size={16} strokeWidth={1.6} />
               </button>
             </DropdownMenuTrigger>
+            {/* 菜单挂载在侧栏外，层级必须高于 SidebarTransition 的 z-[60]。 */}
             <DropdownMenuContent
               align="end"
-              className="w-48"
+              className="z-[70] w-48"
               onCloseAutoFocus={(event) => {
                 if (newProjectInputRef.current) event.preventDefault()
               }}

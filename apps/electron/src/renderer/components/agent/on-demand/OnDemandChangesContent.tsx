@@ -185,6 +185,7 @@ export function OnDemandChangesContent({
 
     openInBigPanel({
       tab: 'changes',
+      sourceOverlay: 'changes',
       target: targetFile,
     })
     onItemSelect?.()

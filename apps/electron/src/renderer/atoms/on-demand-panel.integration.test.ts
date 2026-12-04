@@ -88,6 +88,25 @@ describe('Given 实际 Jotai store 与既有预览入口，而非独立状态机
     expect(store.get(activeOnDemandOverlayAtom)).toBe('changes')
   })
 
+  test('When 从改动预览切换会话再返回并收起工作区 Then 仅原会话恢复列表，不覆盖手动偏好', () => {
+    const store = createFixture()
+    store.set(openInBigPanelAtom, { sourceOverlay: 'changes', target: { filePath: '/project/src/app.ts' } })
+    expect(store.get(activeOnDemandOverlayAtom)).toBe(null)
+    store.set(currentAgentSessionIdAtom, 'another-session')
+    store.set(closeOnDemandOverlayAtom)
+    store.set(currentSessionSidePanelOpenAtom, false)
+    expect(store.get(activeOnDemandOverlayAtom)).toBe(null)
+    store.set(currentAgentSessionIdAtom, 'acceptance-session')
+    expect(store.get(activeOnDemandOverlayAtom)).toBe(null)
+    store.set(currentSessionSidePanelOpenAtom, false)
+    expect(store.get(activeOnDemandOverlayAtom)).toBe('changes')
+    expect(store.get(onDemandOverlayPreferenceAtom)).toBe(null)
+    store.set(closeOnDemandOverlayAtom)
+    store.set(currentSessionSidePanelOpenAtom, true)
+    store.set(currentSessionSidePanelOpenAtom, false)
+    expect(store.get(activeOnDemandOverlayAtom)).toBe(null)
+  })
+
   test('When 本地存储包含无效偏好值 Then 回退为默认打开改动面板', () => {
     const mockStorage = new Map<string, string>([[ON_DEMAND_OVERLAY_PREFERENCE_STORAGE_KEY, '"invalid-tab"']])
     Object.defineProperty(globalThis, 'localStorage', {

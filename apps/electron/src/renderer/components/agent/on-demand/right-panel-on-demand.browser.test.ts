@@ -358,6 +358,36 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
     expect(result.chatWidth).toBeLessThan(460)
   })
 
+  test('Given 从改动列表打开文件 When 收起预览工作区 Then 恢复原列表，手动关闭仍生效', async () => {
+    const result = await visualHarness.run<Record<string, boolean>>(`
+      const api = window.onDemandTest;
+      api.resetState();
+      api.toggleOverlay('changes');
+      api.inject1181Changes();
+      const panel = () => document.querySelector('[data-active-overlay="changes"][data-state="open"]');
+      await api.until(() => panel()?.querySelector('[role="option"]'));
+      const list = panel().querySelector('[data-testid="on-demand-changes-scroll"]');
+      list.scrollTop = 400;
+      await api.until(() => list.querySelectorAll('[role="option"]').length > 5 && list.scrollTop === 400);
+      const row = [...list.querySelectorAll('[role="option"]')][5];
+      row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      row.click();
+      const collapse = () => document.querySelector('[data-testid="restore-workspace-button"][aria-expanded="true"]');
+      await api.until(() => collapse() && api.getPreviewFiles().length === 1);
+      const previewOpened = api.getIsBigPanelOpen() && !panel();
+      await api.delay(450); // 超过收起动效，确认不是碰巧复用了退场中的 DOM。
+      collapse().click();
+      await api.until(() => !api.getIsBigPanelOpen());
+      const restored = Boolean(panel());
+      const sameList = panel()?.querySelector('[data-testid="on-demand-changes-scroll"]') === list;
+      const scrollPreserved = list.scrollTop === 400;
+      panel()?.querySelector('[data-panel-close]').click();
+      const manuallyClosed = api.getActiveOverlay() === null && api.getOverlayPreference() === null;
+      return { previewOpened, restored, sameList, scrollPreserved, manuallyClosed };
+    `)
+    expect(result).toEqual({ previewOpened: true, restored: true, sameList: true, scrollPreserved: true, manuallyClosed: true })
+  })
+
   test('Given 收起的工作区 When 点击加号并选择打开文件 Then 菜单和文件浮层按需打开且不产生常驻标签', async () => {
     const result = await visualHarness.run<{ menuVisible: boolean; stayedCollapsed: boolean; filesOpened: boolean }>(`
       window.onDemandTest.resetState()

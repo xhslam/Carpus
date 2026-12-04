@@ -736,12 +736,35 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
     expect(result).toEqual({ name: true, local: true, initial: 'C', profileTab: 'general', settingsTab: 'general', gearIcon: true, noPlan: true })
   }, 30_000)
 
-  test('When 从标题菜单创建空白或本地项目 Then 保留两种既有创建路径', async () => {
+  test('When 点击项目加号 Then 菜单位于侧栏上方且两种创建方式都能用鼠标选择', async () => {
     const result = await renderer.run<{ blank: boolean; focused: boolean; folder: boolean; calls: unknown[] }>(`
       const api = window.leftSidebarRegression;
+      const hit = node => {
+        const rect = node.getBoundingClientRect();
+        const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        if (!target || !node.contains(target)) throw new Error('点击被遮挡：' + node.textContent + ' / ' + target?.className);
+        return target;
+      };
+      const mouse = (target, type) => target.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerType: 'mouse', isPrimary: true, button: 0,
+      }));
+      const chooseProject = async (fixture, label) => {
+        const trigger = hit(fixture.button('新建项目'));
+        mouse(trigger, 'pointerdown'); mouse(trigger, 'pointerup');
+        await api.until(() => document.querySelector('[data-radix-popper-content-wrapper] [role="menu"]'));
+        const menu = document.querySelector('[role="menu"]');
+        const wrapper = menu.closest('[data-radix-popper-content-wrapper]');
+        const sidebar = document.querySelector('[data-sidebar-transition]');
+        const above = Number(getComputedStyle(wrapper).zIndex) > Number(getComputedStyle(sidebar).zIndex);
+        if (!above) throw new Error('项目菜单层级 ' + getComputedStyle(wrapper).zIndex + ' 不高于侧栏 ' + getComputedStyle(sidebar).zIndex);
+        const item = [...menu.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.trim() === label);
+        await api.until(() => item.getBoundingClientRect().width > 0 && item.contains(document.elementFromPoint(item.getBoundingClientRect().x + 30, item.getBoundingClientRect().y + item.getBoundingClientRect().height / 2)));
+        const target = hit(item);
+        mouse(target, 'pointerdown'); mouse(target, 'pointerup'); target.click();
+        await api.until(() => !document.querySelector('[role="menu"]'));
+      };
       const blankFixture = await api.mount();
-      await api.openMenu(blankFixture.button('新建项目'));
-      await api.chooseMenu('新建空白项目');
+      await chooseProject(blankFixture, '新建空白项目');
       await api.until(() => document.querySelector('input[aria-label="新项目名称"]'));
       const input = document.querySelector('input[aria-label="新项目名称"]');
       await api.until(() => document.activeElement === input);
@@ -755,8 +778,7 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
       const blankCalls = [...blankFixture.calls];
       blankFixture.root.unmount();
       const folderFixture = await api.mount({ folder: { path: '/tmp/carpus-local-project', name: '本地文件夹项目' } });
-      await api.openMenu(folderFixture.button('新建项目'));
-      await api.chooseMenu('从本地文件夹创建项目');
+      await chooseProject(folderFixture, '从本地文件夹创建项目');
       await api.until(() => folderFixture.state().workspace === 'created-project');
       const folder = folderFixture.state().workspace === 'created-project';
       const calls = [...blankCalls, ...folderFixture.calls].filter(call => call.createProject);

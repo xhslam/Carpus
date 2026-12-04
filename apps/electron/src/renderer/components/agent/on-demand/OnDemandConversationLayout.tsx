@@ -1,7 +1,7 @@
 import { useLayoutEffect, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useAtomValue } from 'jotai'
-import { currentAgentSessionIdAtom } from '@/atoms/agent-atoms'
+import { currentAgentSessionIdAtom, restoreChangesAfterPreviewAtomFamily } from '@/atoms/agent-atoms'
 import { activeOnDemandOverlayAtom } from '@/atoms/on-demand-panel-atoms'
 import { OnDemandOverlayPanel } from './OnDemandOverlayPanel'
 
@@ -17,8 +17,10 @@ export function OnDemandConversationLayout({ sessionId, embedded = false, childr
   const currentSessionId = useAtomValue(currentAgentSessionIdAtom)
   const eligible = !embedded && currentSessionId === sessionId
   const open = eligible && activeOverlay !== null
+  const restoreChanges = useAtomValue(restoreChangesAfterPreviewAtomFamily(sessionId))
   const [retained, setRetained] = useState({ sessionId, tab: open ? activeOverlay : null })
-  const tab = open ? activeOverlay : retained.sessionId === sessionId ? retained.tab : null
+  // 预览期间让原列表保持挂载，收起后保留滚动位置和选中行。
+  const tab = open ? activeOverlay : restoreChanges ? 'changes' : retained.sessionId === sessionId ? retained.tab : null
 
   useLayoutEffect(() => {
     if (open) {
