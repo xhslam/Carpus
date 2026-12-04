@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
-import { MAC_DIFFERENTIAL_CACHE_TTL_MS, createUpdateCacheCleanup, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
+import { dirname, join, resolve } from 'node:path'
+import { MAC_DIFFERENTIAL_CACHE_TTL_MS, createUpdateCacheCleanup, resolveManagedPendingFile, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
 
 const tempDirectories: string[] = []
 
@@ -156,5 +156,40 @@ describe('更新安装包缓存清理', () => {
     expect(readFileSync(join(fixture.cacheDirectory, 'unrelated-file'), 'utf8')).toBe('keep')
     expect(existsSync(nextInstaller)).toBe(true)
     expect(existsSync(fixture.stateFilePath)).toBe(true)
+  })
+})
+
+describe('显示已下载更新包的路径安全校验', () => {
+  test('Given 安装包位于 <缓存根>/<直接子目录>/pending When 校验 Then 返回可展示的真实路径', () => {
+    const fixture = createFixture()
+
+    expect(resolveManagedPendingFile(fixture.downloadedFile, fixture.baseCacheDirectory)).toBe(resolve(fixture.downloadedFile))
+  })
+
+  test('Given 安装包直接位于缓存根下的 pending（漏算一层缓存目录） When 校验 Then 拒绝', () => {
+    const fixture = createFixture()
+    const wrongLevelDirectory = join(fixture.baseCacheDirectory, 'pending')
+    mkdirSync(wrongLevelDirectory)
+    const wrongLevelFile = join(wrongLevelDirectory, 'Carpus-0.20.0.exe')
+    writeFileSync(wrongLevelFile, 'installer')
+
+    expect(resolveManagedPendingFile(wrongLevelFile, fixture.baseCacheDirectory)).toBeNull()
+  })
+
+  test('Given 安装包藏在 pending 的更深层子目录 When 校验 Then 拒绝', () => {
+    const fixture = createFixture()
+    const nestedDirectory = join(fixture.pendingDirectory, 'nested')
+    mkdirSync(nestedDirectory)
+    const nestedFile = join(nestedDirectory, 'Carpus-0.20.0.exe')
+    writeFileSync(nestedFile, 'installer')
+
+    expect(resolveManagedPendingFile(nestedFile, fixture.baseCacheDirectory)).toBeNull()
+  })
+
+  test('Given 安装包路径只是目录而不是普通文件 When 校验 Then 拒绝', () => {
+    const fixture = createFixture()
+
+    expect(resolveManagedPendingFile(fixture.pendingDirectory, fixture.baseCacheDirectory)).toBeNull()
+    expect(resolveManagedPendingFile(join(fixture.pendingDirectory, 'missing.exe'), fixture.baseCacheDirectory)).toBeNull()
   })
 })

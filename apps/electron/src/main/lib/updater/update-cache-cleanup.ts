@@ -71,6 +71,24 @@ export function getDefaultUpdaterBaseCacheDirectory(
 }
 
 /**
+ * 校验待展示的更新包确实是 electron-updater 下载到
+ * <缓存根>/<直接子目录>/pending/ 下的普通文件，返回可用于展示的真实路径。
+ *
+ * 缓存子目录名由 app-update.yml 的 updaterCacheDirName 决定，不能假定它与
+ * 缓存根之间没有层级；不符合时返回 null，调用方不得展示。
+ */
+export function resolveManagedPendingFile(filePath: string, baseCacheDirectory: string): string | null {
+  try {
+    const pendingDirectory = dirname(filePath)
+    const cacheDirectory = dirname(pendingDirectory)
+    if (!hasRegularFile(filePath) || !isSafeManagedPendingDirectory(pendingDirectory, cacheDirectory, baseCacheDirectory)) return null
+    return resolve(filePath)
+  } catch {
+    return null
+  }
+}
+
+/**
  * 为 electron-updater 缓存建立显式生命周期：
  *
  * - 待安装包只会在目标版本成功启动后删除；

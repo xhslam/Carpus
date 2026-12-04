@@ -49,7 +49,7 @@ import { createComputerQuitBarrier } from './lib/computer-quit'
 import { configureComputerLogPath, logComputerUseEvent } from './lib/computer-logger'
 import { AgentRuntimeClient } from './lib/agent-runtime-client'
 import { markRunningDelegationsAsInterrupted } from './lib/agent-session-manager'
-import { configureUpdater, initAutoUpdater, cleanupUpdater } from './lib/updater/auto-updater'
+import { configureUpdater, initAutoUpdater, cleanupUpdater, isUpdateInstallPreparing, isUpdateInstallReady } from './lib/updater/auto-updater'
 import { startWorkspaceWatcher, stopWorkspaceWatcher } from './lib/workspace-watcher'
 import { getIsQuitting, setQuitting } from './lib/app-lifecycle'
 import { getMainWindow as getStoredMainWindow, setMainWindow as setStoredMainWindow } from './lib/main-window-store'
@@ -733,7 +733,7 @@ async function bootstrap(): Promise<void> {
 
   // 自动更新仅在生产环境启用，并由主进程统一检测 Agent 是否空闲。
   if (app.isPackaged && mainWindow) {
-    configureUpdater(mainWindow, { hasActiveAgents: hasActiveAgentSessions })
+    configureUpdater(mainWindow, { hasActiveAgents: hasActiveAgentSessions, prepareForInstall: prepareForUpdateInstall })
     safeRun('initAutoUpdater', () => initAutoUpdater(mainWindow!))
   }
 
@@ -867,7 +867,64 @@ const confirmComputerQuit = createComputerQuitBarrier({
   },
 })
 let designShutdownFinished = false
+
+/** 正常退出与更新安装共用的服务清理，避免两条链路遗漏同一个后台服务。 */
+function cleanupApplicationServices(): void {
+  agyTaskService.shutdown()
+  browserController.dispose()
+  cleanupUpdater()
+  stopWorkspaceWatcher()
+  stopBridgeSelfHealing()
+  stopAllBridges()
+  stopScheduler()
+  stopPlanningReminderScheduler()
+  stopPlanningNativeSyncCoordinator()
+  stopFeishuSyncSleepBlocker()
+  unregisterAllGlobalShortcuts()
+  destroyQuickTaskWindow()
+  destroyVoiceDictationWindow()
+  destroyAgentStatusHoverWindow()
+  disposeMacAgentIslandNativeHost()
+  disposeAgentIslandService()
+  destroyTray()
+}
+
+/**
+ * electron-updater 会先启动安装器再调用 app.quit()，所以这里必须先完成
+ * 所有异步退出屏障和子进程回收；成功后协调器才会放行 before-quit。
+ */
+async function prepareForUpdateInstall(): Promise<void> {
+  try {
+    setQuitting()
+    stopAllAgents()
+    stopAllDesignComments()
+    await stopDesignEditors()
+    designShutdownFinished = true
+
+    await computerController.stop('应用正在更新')
+    if (computerController.getState().phase === 'error') {
+      throw new Error('桌面操作进程退出未完全确认')
+    }
+
+    // Windows 替换安装目录前必须等待这些子进程退出，不能只发出停止请求。
+    await stopAllTerminals()
+    await disposePiMcpConnections()
+    cleanupApplicationServices()
+  } catch (error) {
+    setQuitting(false)
+    throw error
+  }
+}
+
 app.on('before-quit', (event) => {
+  // 更新协调器已经完成全部清理；再次 preventDefault 会让安装器与旧进程竞争。
+  if (isUpdateInstallReady()) return
+  // 清理进行中不允许普通退出抢跑；准备失败后此状态会自动解除。
+  if (isUpdateInstallPreparing()) {
+    event.preventDefault()
+    return
+  }
+
   if (!designShutdownFinished) {
     event.preventDefault()
     stopAllDesignComments()
@@ -882,34 +939,8 @@ app.on('before-quit', (event) => {
   stopAllAgents()
   if (!confirmComputerQuit(() => event.preventDefault())) return
 
-  // 中止终端子进程并执行其余退出清理。
+  // 普通退出维持原有行为：发出停止请求并清理服务，不延迟用户退出。
   void stopAllTerminals()
-  agyTaskService.shutdown()
-  browserController.dispose()
-  // 清理更新器定时器
-  cleanupUpdater()
-  // 停止工作区文件监听
-  stopWorkspaceWatcher()
-  // 停止所有 Bridge
-  stopBridgeSelfHealing()
-  stopAllBridges()
-  // 停止定时任务调度器
-  stopScheduler()
-  stopPlanningReminderScheduler()
-  stopPlanningNativeSyncCoordinator()
-  // 释放飞书同步防休眠
-  stopFeishuSyncSleepBlocker()
-  // 注销全局快捷键
-  unregisterAllGlobalShortcuts()
-  // 销毁辅助窗口
-  destroyQuickTaskWindow()
-  destroyVoiceDictationWindow()
-  destroyAgentStatusHoverWindow()
-  // 销毁原生 macOS 灵动岛服务（其他平台从未创建 surface）
-  disposeMacAgentIslandNativeHost()
-  disposeAgentIslandService()
-  // 关闭 Pi MCP 桥接连接（释放 stdio 子进程）
+  cleanupApplicationServices()
   disposePiMcpConnections().catch(() => {})
-  // Clean up system tray before quitting
-  destroyTray()
 })

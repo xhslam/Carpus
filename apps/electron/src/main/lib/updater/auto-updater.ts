@@ -8,15 +8,15 @@
 import { autoUpdater } from 'electron-updater'
 import { BrowserWindow, app, shell } from 'electron'
 import { spawnSync } from 'node:child_process'
-import { lstatSync, realpathSync } from 'node:fs'
 import { getMacManualInstallReason } from './mac-update-policy'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { UpdateStatus } from './updater-types'
 import { UPDATER_IPC_CHANNELS } from './updater-types'
 import { createIdleInstallScheduler } from './idle-install-scheduler'
 import { isNewerVersion } from './version'
 import { resolveUpdateConfigPath } from './update-config'
-import { createUpdateCacheCleanup, getDefaultUpdaterBaseCacheDirectory, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
+import { createUpdateCacheCleanup, getDefaultUpdaterBaseCacheDirectory, resolveManagedPendingFile, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
+import { createUpdateInstallCoordinator } from './update-install-coordinator'
 
 /** 当前更新状态 */
 let currentStatus: UpdateStatus = { status: 'idle' }
@@ -45,6 +45,9 @@ let downloadedUpdateFile: string | null = null
 /** 由 Agent 服务注入，覆盖所有窗口/后台 Agent 的运行状态。 */
 let hasActiveAgents = (): boolean => false
 
+/** 由应用生命周期注入；安装器启动前必须完成真实退出清理。 */
+let prepareForInstall = (): Promise<void> => Promise.resolve()
+
 /** 已安装更新包的延后清理：新版窗口稳定后才执行，避免安装链路中途删包。 */
 const APPLIED_UPDATE_CACHE_CLEANUP_DELAY_MS = 15_000
 /** Windows Defender、索引器等短暂占用缓存文件时的异步重试策略。 */
@@ -72,6 +75,36 @@ function setStatus(status: UpdateStatus): void {
     idleInstallScheduler.cancel()
   }
   win?.webContents?.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
+}
+
+const updateInstallCoordinator = createUpdateInstallCoordinator({
+  prepare: () => prepareForInstall(),
+  install: () => {
+    // 退出清理已经完成，移除窗口隐藏到托盘的监听器后即可安全启动安装器。
+    for (const w of BrowserWindow.getAllWindows()) {
+      w.removeAllListeners('close')
+    }
+    autoUpdater.quitAndInstall(true, true)
+  },
+  onError: error => {
+    console.error('[更新] 安装前退出清理或安装器启动失败:', error)
+    const reason = error instanceof Error ? error.message : String(error)
+    // 清理失败后状态离开 downloaded，安装按钮会暂时不可用；需重新检查才能回到可安装状态。
+    setStatus({
+      status: 'error',
+      error: `无法开始安装：${reason}。应用仍在运行，请重新检查更新后重试`,
+    })
+  },
+})
+
+/** 更新准备期间阻止普通退出与清理竞争；就绪后只放行更新退出。 */
+export function isUpdateInstallPreparing(): boolean {
+  return updateInstallCoordinator.isPreparing()
+}
+
+/** 已完成更新前清理时，应用 before-quit 必须直接通过，不能再次阻止安装。 */
+export function isUpdateInstallReady(): boolean {
+  return updateInstallCoordinator.isReadyForQuit()
 }
 
 /**
@@ -103,9 +136,10 @@ function downloadAvailableUpdate(): void {
  */
 export function configureUpdater(
   mainWindow: BrowserWindow,
-  options?: { hasActiveAgents?: () => boolean },
+  options?: { hasActiveAgents?: () => boolean; prepareForInstall?: () => Promise<void> },
 ): void {
   hasActiveAgents = options?.hasActiveAgents ?? hasActiveAgents
+  prepareForInstall = options?.prepareForInstall ?? prepareForInstall
   win = mainWindow
 }
 
@@ -172,10 +206,8 @@ export function installWhenIdle(): boolean {
 export function revealDownloadedUpdate(): boolean {
   if (currentStatus.status !== 'downloaded' || !downloadedUpdateFile) throw new Error('更新包尚未准备好，请重新检查更新')
   const file = downloadedUpdateFile
-  const base = realpathSync(join(getDefaultUpdaterBaseCacheDirectory(), 'pending'))
-  const target = realpathSync(file)
-  const child = relative(base, target)
-  if (lstatSync(file).isSymbolicLink() || !lstatSync(file).isFile() || !child || child.startsWith('..') || isAbsolute(child)) throw new Error('更新包路径未通过安全校验')
+  const target = resolveManagedPendingFile(file, getDefaultUpdaterBaseCacheDirectory())
+  if (!target) throw new Error('更新包路径未通过安全校验')
   shell.showItemInFolder(target)
   return true
 }
@@ -215,11 +247,9 @@ function quitAndInstall(): void {
       return
     }
 
-    // 移除所有窗口的 close 监听器，避免 preventDefault 阻止退出。
-    for (const w of BrowserWindow.getAllWindows()) {
-      w.removeAllListeners('close')
-    }
-    autoUpdater.quitAndInstall(true, true)
+    // 先等待应用完成退出清理，再调用 quitAndInstall；否则安装器会在 Carpus
+    // 仍持有文件时启动，并被 before-quit 的 preventDefault 竞争打断。
+    void updateInstallCoordinator.request()
   })
 }
 
