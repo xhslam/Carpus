@@ -423,27 +423,36 @@ describe('Given 计划清单加单行实时状态', () => {
 
 
 describe('Given 视频风格的自动执行轨迹', () => {
-  test('When 命令和搜索连续执行 Then 当前结果自动展开，下一项出现时旧结果自动收起', async () => {
-    const result = await renderer.run<{ open: string[]; clicked: string | null; updated: string | null; newest: string | null; reopened: string | null; finished: string | null }>(`
-      const blocks=[{type:'tool_use',id:'trace-1',name:'Bash',input:{command:'pwd'}},{type:'tool_use',id:'trace-2',name:'WebSearch',input:{query:'Carpus'}},{type:'tool_use',id:'trace-3',name:'Bash',input:{command:'ls'}}];
-      await window.timeline.render({blocks,expand:false});
-      const open=[...document.querySelectorAll('[data-process-action-row]')].map(e=>e.getAttribute('aria-expanded'));
-      document.querySelectorAll('[data-process-action-row]')[2].click();await window.timeline.wait(360);
-      const clicked=document.querySelectorAll('[data-process-action-row]')[2].getAttribute('aria-expanded');
-      await window.timeline.render({blocks:[...blocks,{type:'tool_use',id:'trace-4',name:'Bash',input:{command:'date'}}],expand:false});
-      const updated=document.querySelectorAll('[data-process-action-row]')[2].getAttribute('aria-expanded');
-      const newest=document.querySelectorAll('[data-process-action-row]')[3].getAttribute('aria-expanded');
-      document.querySelectorAll('[data-process-action-row]')[2].click();await window.timeline.wait(360);
-      const reopened=document.querySelectorAll('[data-process-action-row]')[2].getAttribute('aria-expanded');
-      await window.timeline.render({blocks,streaming:false,expand:false});
-      return {open,clicked,updated,newest,reopened,finished:document.querySelector('[data-process-group-toggle]')?.getAttribute('aria-expanded')};
+  test('When 工具持续运行 Then 最新详情自动预览一次，超时收起并可手动重开', async () => {
+    const result = await renderer.run<{
+      initial: string[]; timedOut: boolean; afterUpdate: string[]; afterLogToggle: string[];
+      manual: string[]; nextTool: string[]; finished: string[];
+    }>(`
+      const api=window.timeline,blocks=${tools};
+      const rows=()=>[...document.querySelectorAll('[data-process-action-row]')];
+      const open=()=>rows().map(row=>row.getAttribute('aria-expanded'));
+      await api.render({blocks,expand:false});
+      const initial=open();
+      await api.render({blocks,results:[{id:'a'}],expand:false});
+      const deadline=Date.now()+3000;
+      while(open()[1]==='true' && Date.now()<deadline) await api.wait(50);
+      const timedOut=open()[1]==='false' && rows()[1].nextElementSibling.hasAttribute('inert');
+      await api.render({blocks,results:[{id:'a'},{id:'b'}],expand:false});
+      const afterUpdate=open();
+      await api.toggle();await api.toggle();
+      const afterLogToggle=open();
+      rows()[1].click();await api.wait(2200);
+      const manual=open();
+      await api.render({blocks:[...blocks,{type:'tool_use',id:'c',name:'WebSearch',input:{query:'Carpus'}}],expand:false});
+      const nextTool=open();
+      await api.render({blocks:[...blocks,{type:'tool_use',id:'c',name:'WebSearch',input:{query:'Carpus'}}],streaming:false,expand:false});
+      return {initial,timedOut,afterUpdate,afterLogToggle,manual,nextTool,finished:open()};
     `)
-    expect(result.open).toEqual(['false', 'false', 'true'])
-    expect(result.clicked).toBe('false')
-    expect(result.updated).toBe('false')
-    expect(result.newest).toBe('true')
-    expect(result.reopened).toBe('true')
-    expect(result.finished).toBe('false')
+    expect(result).toEqual({
+      initial: ['false', 'true'], timedOut: true, afterUpdate: ['false', 'false'],
+      afterLogToggle: ['false', 'false'], manual: ['false', 'true'],
+      nextTool: ['false', 'false', 'true'], finished: ['false', 'false', 'false'],
+    })
   }, 30_000)
 })
 

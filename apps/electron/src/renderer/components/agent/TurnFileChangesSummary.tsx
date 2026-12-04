@@ -16,7 +16,6 @@ import { activeOnDemandOverlayAtom } from '@/atoms/on-demand-base-atoms'
 import { useOpenPreview } from '@/components/diff/preview-opener'
 import { useMessageSessionId } from '@/components/ai-elements/message'
 
-const COLLAPSED_FILE_LIMIT = 3
 const MUTATING_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
 
 /**
@@ -120,7 +119,7 @@ export function TurnFileChangesSummary({ turnMessages, sessionId: explicitSessio
   const calls = React.useMemo(() => collectFileCalls(turnMessages), [turnMessages])
   const toolKey = JSON.stringify(calls.map(call => call.id))
   const request = React.useMemo(() => ({ sessionId: sessionId ?? '', toolIds: JSON.parse(toolKey) as string[] }), [sessionId, toolKey])
-  const [expanded, setExpanded] = React.useState(true)
+  const [expanded, setExpanded] = React.useState(false)
   const [summary, setSummary] = React.useState<TurnFileChangesResult | null>(null)
   const [undoing, setUndoing] = React.useState(false)
   const [error, setError] = React.useState('')
@@ -149,8 +148,6 @@ export function TurnFileChangesSummary({ turnMessages, sessionId: explicitSessio
   }
   const entries = [...files]
   if (!entries.length) return null
-  const canToggleFiles = entries.length > COLLAPSED_FILE_LIMIT
-  const visibleEntries = expanded ? entries : entries.slice(0, COLLAPSED_FILE_LIMIT)
   const hasCounts = entries.every(([, file]) => file.additions != null && file.deletions != null)
   const undo = async () => {
     setUndoing(true)
@@ -165,9 +162,15 @@ export function TurnFileChangesSummary({ turnMessages, sessionId: explicitSessio
       setUndoing(false)
     }
   }
-  const preview = (path: string) => {
+  const preview = (label: string, path: string) => {
     if (!sessionId) return
-    openPreview(sessionId, { filePath: path, previewOnly: true, basePaths: basePath ? [basePath] : undefined })
+    const toolIds = calls.filter(call => pathLabel(call.path, basePath) === label).map(call => call.id)
+    openPreview(sessionId, {
+      filePath: path,
+      previewOnly: true,
+      turnFileToolIds: toolIds.length ? toolIds : undefined,
+      basePaths: basePath ? [basePath] : undefined,
+    })
   }
 
   return (
@@ -205,25 +208,23 @@ export function TurnFileChangesSummary({ turnMessages, sessionId: explicitSessio
           </div>
         </div>
         {error && <p role="alert" className="break-words border-t border-foreground/20 px-3 py-2 text-xs text-destructive">{error}</p>}
-        <ul id={listId} className="border-t border-foreground/20 py-1">
-          {visibleEntries.map(([label, file]) => (
+        <ul id={listId} hidden={!expanded} className="border-t border-foreground/20 py-1">
+          {entries.map(([label, file]) => (
             <li key={label}>
               <button type="button" title={`查看文件：${label}`} disabled={!sessionId}
                 className="flex w-full min-w-0 items-center justify-between gap-3 px-3 py-1.5 text-left text-sm hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring disabled:hover:bg-transparent"
-                onClick={() => preview(file.path)}>
+                onClick={() => preview(label, file.path)}>
                 <span className="min-w-0 truncate font-mono text-xs"><span className="text-muted-foreground">{label.slice(0, label.lastIndexOf('/') + 1)}</span>{label.slice(label.lastIndexOf('/') + 1)}</span>
                 <LineCounts {...file} />
               </button>
             </li>
           ))}
         </ul>
-        {canToggleFiles && (
-          <button type="button" aria-expanded={expanded} aria-controls={listId}
-            className="flex w-full items-center gap-1.5 border-t border-foreground/20 px-3 py-2 text-xs font-medium hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
-            onClick={() => setExpanded(value => !value)}>
-            {expanded ? '收起文件' : '展开文件'} {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
-          </button>
-        )}
+        <button type="button" aria-expanded={expanded} aria-controls={listId}
+          className="flex w-full items-center gap-1.5 border-t border-foreground/20 px-3 py-2 text-xs font-medium hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring"
+          onClick={() => setExpanded(value => !value)}>
+          {expanded ? '收起文件' : '展开文件'} {expanded ? <ChevronUp className="size-3.5" aria-hidden /> : <ChevronDown className="size-3.5" aria-hidden />}
+        </button>
       </section>
     </div>
   )

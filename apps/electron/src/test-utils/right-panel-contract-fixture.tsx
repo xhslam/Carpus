@@ -16,6 +16,7 @@ import {
   currentAgentWorkspaceIdAtom,
   workspaceAttachedFilesMapAtom,
 } from '@/atoms/agent-atoms'
+import { activeOnDemandOverlayAtom } from '@/atoms/on-demand-panel-atoms'
 import '@/styles/globals.css'
 
 /** 独立验证生产组件；mock 的签名与返回值必须满足真实 preload 契约。 */
@@ -46,6 +47,8 @@ export async function mountRightPanelContractFixture() {
 
   store.set(agentSidePanelOpenMapAtom, {})
   store.set(currentAgentSessionIdAtom, sessionId)
+  // 契约测试验证从收起态展开再还原布局，显式重置瞬时浮层覆盖。
+  store.set(activeOnDemandOverlayAtom, null)
   store.set(currentAgentWorkspaceIdAtom, workspaceId)
   store.set(agentWorkspacesAtom, [{
     id: workspaceId, slug: 'contract-workspace-slug', name: '契约工作区',

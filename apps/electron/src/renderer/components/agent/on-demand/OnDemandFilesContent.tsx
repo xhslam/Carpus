@@ -32,7 +32,7 @@ import {
   workspaceFilesVersionAtom,
 } from '@/atoms/agent-atoms'
 import type { PreviewFile } from '@/atoms/preview-atoms'
-import { openInBigPanelAtom } from '@/atoms/on-demand-panel-atoms'
+import { onDemandOverlayFocusRequestAtom, openInBigPanelAtom } from '@/atoms/on-demand-panel-atoms'
 import { FileTypeIcon } from '@/components/file-browser/FileTypeIcon'
 import type { FileEntry } from '@carpus/shared'
 
@@ -110,18 +110,21 @@ export function OnDemandFilesContent({
   const [rootError, setRootError] = React.useState<string | null>(null)
   const [refreshTick, setRefreshTick] = React.useState(0)
   const inputRef = React.useRef<HTMLInputElement>(null)
+  const focusRequest = useAtomValue(onDemandOverlayFocusRequestAtom)
 
   // 4. 目录展开与子树缓存
   const [expandedDirs, setExpandedDirs] = React.useState<Set<string>>(new Set())
   const [dirEntriesMap, setDirEntriesMap] = React.useState<Map<string, FileEntry[]>>(new Map())
   const [rootEntries, setRootEntries] = React.useState<FileEntry[]>([])
 
-  // 打开自动聚焦搜索框
+  // 仅在用户主动打开/切换浮层时聚焦搜索框，避免恢复记忆状态或切会话抢走输入焦点
   React.useEffect(() => {
-    requestAnimationFrame(() => {
-      inputRef.current?.focus()
+    if (focusRequest <= 0) return
+    const raf = requestAnimationFrame(() => {
+      inputRef.current?.focus({ preventScroll: true })
     })
-  }, [])
+    return () => cancelAnimationFrame(raf)
+  }, [focusRequest])
 
   // 当前激活 Scope 的根目录
   const currentRootPath = activeScope === 'project' ? workspaceFilesPath : sessionPath

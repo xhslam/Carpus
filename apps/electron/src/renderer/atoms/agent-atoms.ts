@@ -16,7 +16,7 @@ import type { AgentQueuedMessage } from '@/lib/agent-message-queue'
 import type { SessionFileChange } from '@/lib/session-file-changes'
 import type { RightWorkspaceSplitState } from '@/lib/right-workspace-split'
 import { migrateRightPanelOpenState } from '@/lib/right-panel-migration'
-import { activeOnDemandOverlayAtom } from './on-demand-base-atoms'
+import { activeOnDemandOverlayAtom, onDemandOverlayFocusRequestAtom, onDemandOverlayPreferenceAtom } from './on-demand-base-atoms'
 import { markdownSidebarOpenAtom } from './markdown-workspace-atoms'
 
 /** 活动状态 */
@@ -287,7 +287,11 @@ export const currentAgentSessionIdAtom = atom(
   (get, set, nextSessionId: string | null) => {
     const current = get(baseCurrentAgentSessionIdAtom)
     if (current !== nextSessionId) {
-      set(activeOnDemandOverlayAtom, null)
+      const hasBigPanelOpen = nextSessionId
+        ? (get(agentSidePanelOpenMapAtom)[nextSessionId] ?? false)
+        : false
+      set(activeOnDemandOverlayAtom, hasBigPanelOpen ? null : get(onDemandOverlayPreferenceAtom))
+      set(onDemandOverlayFocusRequestAtom, 0)
     }
     set(baseCurrentAgentSessionIdAtom, nextSessionId)
   },

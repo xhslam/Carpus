@@ -411,6 +411,7 @@ export const IPC_CHANNELS = {
   /** 还原文件变更 */
   REVERT_FILE: 'git:revert-file',
   TURN_FILE_CHANGES: 'agent:turn-file-changes',
+  GET_TURN_FILE_DIFF: 'agent:get-turn-file-diff',
   UNDO_TURN_FILE_CHANGES: 'agent:undo-turn-file-changes',
   GET_DIFF_CONTENTS: 'git:get-diff-contents',
   /** 列出 Git Worktree */
@@ -477,6 +478,15 @@ export const SCREENSHOT_LIMITS = {
 export interface TurnFileChangesRequest {
   sessionId: string
   toolIds: string[]
+}
+
+export interface TurnFileDiffRequest extends TurnFileChangesRequest {
+  filePath: string
+}
+
+export interface TurnFileDiff {
+  oldContent: string
+  newContent: string
 }
 
 export interface TurnFileChangeSummary {

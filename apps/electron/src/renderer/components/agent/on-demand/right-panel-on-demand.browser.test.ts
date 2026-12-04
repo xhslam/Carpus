@@ -62,7 +62,7 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
     expect(result).toEqual([true, true, true])
   })
 
-  test('S0 默认状态：大面板收起，聊天占据全宽，标题栏右侧显示紧凑图标组与正确行级角标', async () => {
+  test('默认状态：首次默认打开改动面板，手动关闭后记住收起且聊天占满全宽', async () => {
     const result = await visualHarness.run<{
       hasNav: boolean
       hasFilesBtn: boolean
@@ -70,14 +70,38 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
       hasExplorationBtn: boolean
       hasExpandBtn: boolean
       isBigPanelOpen: boolean
-      activeOverlay: string | null
-      chatWidth: number
+      initialOverlay: string | null
+      initialFocusInPanel: boolean
+      closedOverlay: string | null
+      closedPreference: string | null
+      storedClosed: string | null
+      chatWidthAfterClose: number
+      reopenedOverlay: string | null
+      reopenedPreference: string | null
       badgeText: string
     }>(`
-      await window.onDemandTest.until(() => document.querySelector('[data-testid="restore-workspace-button"]'))
+      await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-overlay-panel"]'))
+      await window.onDemandTest.delay(280)
       const nav = document.querySelector('[data-testid="on-demand-right-panel-nav"]')
+      const panel = document.querySelector('[data-testid="on-demand-overlay-panel"]')
       const chat = document.querySelector('[data-testid="chat-main-area"]')
       const badge = document.querySelector('[data-testid="changes-badge"]')
+      const initialOverlay = window.onDemandTest.getActiveOverlay()
+      const initialFocusInPanel = Boolean(panel && panel.contains(document.activeElement))
+
+      panel.querySelector('[data-panel-close]').click()
+      await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'))
+      await window.onDemandTest.delay(260)
+
+      const closedOverlay = window.onDemandTest.getActiveOverlay()
+      const closedPreference = window.onDemandTest.getOverlayPreference()
+      const storedClosed = localStorage.getItem('carpus-on-demand-overlay-preference')
+      const chatWidthAfterClose = chat ? Math.round(chat.getBoundingClientRect().width) : 0
+
+      nav.querySelector('button[aria-label*="改动"]').click()
+      await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-overlay-panel"]'))
+      const reopenedOverlay = window.onDemandTest.getActiveOverlay()
+      const reopenedPreference = window.onDemandTest.getOverlayPreference()
 
       return {
         hasNav: Boolean(nav),
@@ -86,8 +110,14 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
         hasExplorationBtn: Boolean(nav.querySelector('button[aria-label*="调研"]')),
         hasExpandBtn: Boolean(nav.querySelector('button[data-testid="restore-workspace-button"]')),
         isBigPanelOpen: window.onDemandTest.getIsBigPanelOpen(),
-        activeOverlay: window.onDemandTest.getActiveOverlay(),
-        chatWidth: chat ? Math.round(chat.getBoundingClientRect().width) : 0,
+        initialOverlay,
+        initialFocusInPanel,
+        closedOverlay,
+        closedPreference,
+        storedClosed,
+        chatWidthAfterClose,
+        reopenedOverlay,
+        reopenedPreference,
         badgeText: badge ? badge.textContent || '' : '',
       }
     `)
@@ -98,9 +128,15 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
     expect(result.hasExplorationBtn).toBe(true)
     expect(result.hasExpandBtn).toBe(true)
     expect(result.isBigPanelOpen).toBe(false)
-    expect(result.activeOverlay).toBe(null)
-    // S0 下大面板完全收起，聊天占据全宽 (900px 视口)
-    expect(result.chatWidth).toBeGreaterThan(880)
+    expect(result.initialOverlay).toBe('changes')
+    expect(result.initialFocusInPanel).toBe(false)
+    expect(result.closedOverlay).toBe(null)
+    expect(result.closedPreference).toBe(null)
+    expect(result.storedClosed).toBe('null')
+    // 手动收起后大面板与浮层均关闭，聊天占据全宽 (900px 视口)
+    expect(result.chatWidthAfterClose).toBeGreaterThan(880)
+    expect(result.reopenedOverlay).toBe('changes')
+    expect(result.reopenedPreference).toBe('changes')
     // 角标统计正确反映初始数据 (+48 -3)
     expect(result.badgeText).toContain('+48')
     expect(result.badgeText).toContain('-3')
@@ -115,6 +151,9 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
         chatWidthAfter: number
         isBigPanelOpen: boolean
       }>(`
+        window.onDemandTest.resetState()
+        await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'))
+        await window.onDemandTest.delay(240)
         await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"]'))
         const chat = document.querySelector('[data-testid="chat-main-area"]')
         const chatWidthBefore = Math.round(chat.getBoundingClientRect().width)
@@ -144,6 +183,8 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
 
   test('Given 真实工作区叠层 When 按需浮层与主模态并存 Then 重叠区域由主模态接收点击', async () => {
     const result = await visualHarness.run<{ overlayStillMounted: boolean; modalReceivesPointer: boolean }>(`
+      window.onDemandTest.resetState()
+      await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'))
       await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"]'))
       window.onDemandTest.toggleOverlay('files')
       await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-overlay-panel"] input'))
@@ -227,6 +268,8 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
       badgeText: string
       lastItemRendered: boolean
     }>(`
+      window.onDemandTest.resetState()
+      await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'))
       await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"]'))
       // 注入 1181 个改动文件
       window.onDemandTest.inject1181Changes()
@@ -317,6 +360,8 @@ describe('右侧按需面板 - 完整 Chromium 回归测试与全链路验证', 
 
   test('Given 收起的工作区 When 点击加号并选择打开文件 Then 菜单和文件浮层按需打开且不产生常驻标签', async () => {
     const result = await visualHarness.run<{ menuVisible: boolean; stayedCollapsed: boolean; filesOpened: boolean }>(`
+      window.onDemandTest.resetState()
+      await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'))
       window.onDemandTest.clearExplorationTabs()
       await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"] [data-testid="add-workspace-button"]'))
       const plus = document.querySelector('[data-testid="on-demand-right-panel-nav"] [data-testid="add-workspace-button"]')

@@ -19,7 +19,7 @@ import {
   currentAgentSessionIdAtom,
   getExplorationSidePanelTab,
 } from '@/atoms/agent-atoms'
-import { openInBigPanelAtom } from '@/atoms/on-demand-panel-atoms'
+import { onDemandOverlayFocusRequestAtom, openInBigPanelAtom } from '@/atoms/on-demand-panel-atoms'
 import {
   deriveActiveExplorationBranches,
   deriveHistoricalExplorationBranches,
@@ -55,6 +55,7 @@ export function OnDemandExplorationContent({
   const sideTemporaryAgentMap = useAtomValue(agentSideTemporaryAgentMapAtom)
   const setSideTemporaryAgentMap = useSetAtom(agentSideTemporaryAgentMapAtom)
   const openInBigPanel = useSetAtom(openInBigPanelAtom)
+  const focusRequest = useAtomValue(onDemandOverlayFocusRequestAtom)
   const containerRef = React.useRef<HTMLDivElement>(null)
   const scrollRef = React.useRef<HTMLDivElement>(null)
   React.useLayoutEffect(() => {
@@ -62,10 +63,12 @@ export function OnDemandExplorationContent({
   }, [])
 
   React.useEffect(() => {
-    requestAnimationFrame(() => {
-      containerRef.current?.focus()
+    if (focusRequest <= 0) return
+    const raf = requestAnimationFrame(() => {
+      containerRef.current?.focus({ preventScroll: true })
     })
-  }, [])
+    return () => cancelAnimationFrame(raf)
+  }, [focusRequest])
 
   // 1. 活跃调研分支
   const activeBranches = React.useMemo(

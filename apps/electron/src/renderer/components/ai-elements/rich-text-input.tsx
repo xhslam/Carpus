@@ -203,6 +203,8 @@ interface RichTextInputProps {
 export interface RichTextInputHandle {
   /** 返回最新 Markdown 草稿，并同步尚未提交的编辑。 */
   getMarkdown: () => string
+  /** 当前草稿已提交，取消这段听写对后续草稿的写入。 */
+  retireSubmittedVoicePreview: () => void
   openReferencePicker: (tab: 'files' | 'conversations') => void
   /** 在光标处插入文件引用（右侧文件面板拖入时调用） */
   insertFileMentions: (items: FilePanelDragItem[]) => void
@@ -256,6 +258,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
   const [isExpanded, setIsExpanded] = useState(false)
   const inputIdRef = useRef(voiceInputId ?? `rich-text-input-${Math.random().toString(36).slice(2)}`)
   const voicePreviewRef = useRef<VoiceDictationPreviewRange | null>(null)
+  const submittedVoiceSessionRef = useRef<string | null>(null)
   const onBackspaceEmptyRef = useRef(onBackspaceEmpty)
   onBackspaceEmptyRef.current = onBackspaceEmpty
   const renderConversationReferenceRef = useRef(renderConversationReference)
@@ -1129,6 +1132,12 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
     getMarkdown(): string {
       return flushPendingDraftSync(editor ?? undefined)
     },
+    retireSubmittedVoicePreview(): void {
+      const preview = voicePreviewRef.current
+      if (!preview) return
+      submittedVoiceSessionRef.current = preview.sessionId
+      voicePreviewRef.current = null
+    },
     insertFileMentions(items: FilePanelDragItem[]): void {
       if (!editor || items.length === 0) return
       let chain = editor.chain().focus()
@@ -1244,7 +1253,7 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
     const updatePreview = (event: Event): void => {
       const { sessionId, text, targetInputId } = (event as CustomEvent<{ sessionId?: string; text?: string; targetInputId?: string | null }>).detail ?? {}
       const previewText = text?.trim()
-      if (!sessionId || !previewText) return
+      if (!sessionId || !previewText || sessionId === submittedVoiceSessionRef.current) return
 
       const current = voicePreviewRef.current
       if (current && current.sessionId !== sessionId) return
@@ -1293,6 +1302,11 @@ export const RichTextInput = forwardRef<RichTextInputHandle, RichTextInputProps>
       const customEvent = event as CustomEvent<{ sessionId?: string; text?: string; targetInputId?: string | null }>
       const text = customEvent.detail?.text?.trim()
       if (!text) return
+      if (customEvent.detail.sessionId === submittedVoiceSessionRef.current) {
+        // 这次听写已随草稿发送；确认已消费，避免触发剪贴板回退。
+        event.preventDefault()
+        return
+      }
 
       const preview = voicePreviewRef.current
       if (preview && preview.sessionId === customEvent.detail?.sessionId) {

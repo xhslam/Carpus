@@ -21,12 +21,26 @@ import { applyOpenPreview } from '@/components/diff/preview-opener'
 import type { PreviewFile } from '@/atoms/preview-atoms'
 import type { OnDemandOverlayTab, OnDemandState } from '@/lib/right-panel-state'
 import { transitionRightPanelState } from '@/lib/right-panel-state'
-import { activeOnDemandOverlayAtom, agentDiffStatusAtom } from './on-demand-base-atoms'
-import type { DiffFetchStatus } from './on-demand-base-atoms'
+import {
+  activeOnDemandOverlayAtom,
+  agentDiffStatusAtom,
+  DEFAULT_ON_DEMAND_OVERLAY_PREFERENCE,
+  ON_DEMAND_OVERLAY_PREFERENCE_STORAGE_KEY,
+  onDemandOverlayFocusRequestAtom,
+  onDemandOverlayPreferenceAtom,
+} from './on-demand-base-atoms'
+import type { DiffFetchStatus, PersistedOnDemandOverlayPreference } from './on-demand-base-atoms'
 
 // 重新导出，保持调用方 import 路径向后兼容
-export { activeOnDemandOverlayAtom, agentDiffStatusAtom }
-export type { DiffFetchStatus }
+export {
+  activeOnDemandOverlayAtom,
+  agentDiffStatusAtom,
+  DEFAULT_ON_DEMAND_OVERLAY_PREFERENCE,
+  ON_DEMAND_OVERLAY_PREFERENCE_STORAGE_KEY,
+  onDemandOverlayFocusRequestAtom,
+  onDemandOverlayPreferenceAtom,
+}
+export type { DiffFetchStatus, PersistedOnDemandOverlayPreference }
 
 /** 派生当前会话的统一三状态 */
 export const onDemandPanelStateAtom = atom<OnDemandState>((get) => {
@@ -42,7 +56,7 @@ export const onDemandPanelStateAtom = atom<OnDemandState>((get) => {
   }
 })
 
-/** 切换按需浮层 (S1) */
+/** 切换按需浮层 (S1) 并记住用户手动选择 */
 export const toggleOnDemandOverlayAtom = atom(
   null,
   (get, set, tab: OnDemandOverlayTab) => {
@@ -50,17 +64,27 @@ export const toggleOnDemandOverlayAtom = atom(
     const next = transitionRightPanelState(currentState, { type: 'TOGGLE_OVERLAY', tab })
 
     set(activeOnDemandOverlayAtom, next.activeOverlay)
+    if (next.activeOverlay === null) {
+      set(onDemandOverlayPreferenceAtom, null)
+    } else {
+      // 动态调研仅针对当前会话有效，不跨会话覆写文件/改动常驻偏好。
+      if (next.activeOverlay === 'files' || next.activeOverlay === 'changes') {
+        set(onDemandOverlayPreferenceAtom, next.activeOverlay)
+      }
+      set(onDemandOverlayFocusRequestAtom, (seq) => seq + 1)
+    }
     if (currentState.isBigPanelOpen !== next.isBigPanelOpen) {
       set(currentSessionSidePanelOpenAtom, next.isBigPanelOpen)
     }
   },
 )
 
-/** 关闭按需浮层 */
+/** 手动关闭按需浮层并记住收起状态 */
 export const closeOnDemandOverlayAtom = atom(
   null,
   (_get, set) => {
     set(activeOnDemandOverlayAtom, null)
+    set(onDemandOverlayPreferenceAtom, null)
   },
 )
 

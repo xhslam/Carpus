@@ -53,7 +53,8 @@
 .carpus-workspace-layout {
   column-gap: 0;
 }
-.carpus-workbench .carpus-workbench-frame .carpus-panel[data-panel] {
+/* 仅主框架贴边面板去除外框圆角与描边；内嵌快捷侧栏保留 12px 圆角与柔和边框。 */
+.carpus-workbench .carpus-workbench-frame .carpus-panel[data-panel]:not([data-panel="quick-sidebar"]) {
   border-width: 0;
   border-radius: 0 !important;
 }

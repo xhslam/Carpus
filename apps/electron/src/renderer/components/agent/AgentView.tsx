@@ -2272,6 +2272,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         // 在提交 IPC 前完成编辑器清空，不能只写 atom 等待后续 effect；
         // 否则真实暂存 IPC 返回后立即输入的新草稿，可能被迟到的清空同步覆盖。
         flushSync(() => {
+          if (activeComposerSessionRef.current === sessionId) richTextInputRef.current?.retireSubmittedVoicePreview()
           setInputContent('')
           setInputHtmlContent('')
         })

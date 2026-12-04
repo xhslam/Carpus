@@ -25,7 +25,7 @@ import {
   agentWorkspacesAtom,
 } from '@/atoms/agent-atoms'
 import type { PreviewFile } from '@/atoms/preview-atoms'
-import { openInBigPanelAtom, agentDiffStatusAtom } from '@/atoms/on-demand-panel-atoms'
+import { openInBigPanelAtom, agentDiffStatusAtom, onDemandOverlayFocusRequestAtom } from '@/atoms/on-demand-panel-atoms'
 import { WorktreeSelector } from '@/components/diff/WorktreeSelector'
 import { formatBadgeNumber, calculateDiffBadgeStats } from '@/lib/right-panel-badge'
 import { diffBadgeClasses } from '@/lib/right-panel-theme'
@@ -55,6 +55,7 @@ export function OnDemandChangesContent({
   const sessions = useAtomValue(agentSessionsAtom)
   const setSessions = useSetAtom(agentSessionsAtom)
   const openInBigPanel = useSetAtom(openInBigPanelAtom)
+  const focusRequest = useAtomValue(onDemandOverlayFocusRequestAtom)
 
   // Worktree 状态与缓存 Key（严格使用 has 判断，尊重用户显式切回默认 cwd 的 null 选择）
   const selectedWorktreeMap = useAtomValue(agentSelectedWorktreeAtom)
@@ -213,12 +214,14 @@ export function OnDemandChangesContent({
     }
   }, [allFiles, handleOpenItem, rowVirtualizer, selectedIndex])
 
-  // 自动聚焦列表容器
+  // 仅在用户主动打开/切换浮层时聚焦列表容器，默认展开或切会话不抢走聊天输入焦点
   React.useEffect(() => {
-    requestAnimationFrame(() => {
-      scrollRef.current?.focus()
+    if (focusRequest <= 0) return
+    const raf = requestAnimationFrame(() => {
+      scrollRef.current?.focus({ preventScroll: true })
     })
-  }, [])
+    return () => cancelAnimationFrame(raf)
+  }, [focusRequest])
 
   return (
     <div

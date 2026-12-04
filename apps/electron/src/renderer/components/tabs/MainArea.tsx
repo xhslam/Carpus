@@ -39,7 +39,6 @@ import {
 import {
   activeOnDemandOverlayAtom,
   toggleOnDemandOverlayAtom,
-  closeOnDemandOverlayAtom,
 } from '@/atoms/on-demand-panel-atoms'
 import { deriveActiveExplorationBranches } from '@/lib/right-panel-exploration'
 import {
@@ -73,19 +72,18 @@ export const MainArea = React.memo(function MainArea(): React.ReactElement {
   // Agent 会话从左侧历史列表切换，中心区不再重复展示同一组顶部 Tab。
   const showCenterTabBar = activeTab?.type !== 'agent'
   const [isRightPanelOpen, setRightPanelOpen] = useAtom(currentSessionSidePanelOpenAtom)
-  const activeOverlay = useAtomValue(activeOnDemandOverlayAtom)
+  const [activeOverlay, setActiveOverlay] = useAtom(activeOnDemandOverlayAtom)
   const toggleOverlay = useSetAtom(toggleOnDemandOverlayAtom)
-  const closeOverlay = useSetAtom(closeOnDemandOverlayAtom)
 
   const toggleRightPanel = React.useCallback(() => {
     if (activeTab?.type !== 'agent') return
     if (activeOverlay) {
-      closeOverlay()
+      setActiveOverlay(null)
       setRightPanelOpen(true)
       return
     }
     setRightPanelOpen(!isRightPanelOpen)
-  }, [activeOverlay, activeTab?.type, closeOverlay, isRightPanelOpen, setRightPanelOpen])
+  }, [activeOverlay, activeTab?.type, isRightPanelOpen, setActiveOverlay, setRightPanelOpen])
 
   // 统一注册按需右侧面板快捷键与大面板快捷键
   React.useEffect(() => {
@@ -223,6 +221,8 @@ export const MainArea = React.memo(function MainArea(): React.ReactElement {
             automationFormOpen ? <AutomationFormView /> : <PlanningView />
           ) : activeView === 'agent-skills' ? (
             <AgentSkillsView />
+          ) : activeView === 'whiteboard' ? (
+            <DesignWorkspaceView mode="whiteboard" />
           ) : activeView === 'design' ? (
             <DesignWorkspaceView />
           ) : activeView === 'markdown' ? (

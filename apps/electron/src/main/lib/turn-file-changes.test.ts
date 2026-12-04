@@ -39,6 +39,27 @@ describe('本轮文件变更', () => {
     expect(store.summarize('s1', ids, allowed)).toMatchObject({ undone: true, canUndo: false })
   })
 
+  test('只返回选中文件的本轮快照，不混入后续编辑或未授权记录', async () => {
+    const file = join(root, 'a.txt')
+    const other = join(root, 'b.txt')
+    writeFileSync(file, 'original\n')
+    await edit('a', 'a.txt', 'intermediate\n')
+    await edit('b', 'a.txt', 'final\n')
+    await edit('c', 'b.txt', 'created\n')
+    await edit('later', 'a.txt', 'later turn\n')
+    const allowed = new Set([file, other])
+    expect(store.getDiff('s1', ['b', 'a'], file, allowed)).toEqual({ oldContent: 'original\n', newContent: 'final\n' })
+    expect(store.getDiff('s1', ['c'], other, allowed)).toEqual({ oldContent: '', newContent: 'created\n' })
+    expect(store.getDiff('s2', ['a'], file, allowed)).toBeNull()
+    expect(store.getDiff('s1', ['a', 'missing'], file, allowed)).toBeNull()
+    expect(store.getDiff('s1', ['a', 'c'], file, allowed)).toBeNull()
+    expect(store.getDiff('s1', ['a', 'later'], file, allowed)).toBeNull()
+    expect(store.getDiff('s1', ['a'], other, allowed)).toBeNull()
+    expect(store.getDiff('s1', ['a'], file, new Set())).toBeNull()
+    store.undo('s1', ['c'], allowed)
+    expect(store.getDiff('s1', ['c'], other, allowed)).toBeNull()
+  })
+
   test('后续改动阻止整个撤销批次，不覆盖用户文件', async () => {
     await edit('a', 'a.txt', 'agent a\n')
     await edit('b', 'b.txt', 'agent b\n')

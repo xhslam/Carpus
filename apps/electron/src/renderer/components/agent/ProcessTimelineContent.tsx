@@ -5,8 +5,12 @@ import { DisclosureChevron } from '@/components/ui/disclosure-chevron'
 import { cn } from '@/lib/utils'
 import { getProcessActionLabel } from './process-timeline-presentation'
 
-/** 当前操作变更时，历史卡片恢复自动收起；用户仍可重新展开查看。 */
-export const ProcessCurrentToolContext = React.createContext<string | null>(null)
+interface ProcessCurrentTool {
+  currentToolId: string | null
+  previewToolId: string | null
+}
+
+export const ProcessCurrentToolContext = React.createContext<ProcessCurrentTool>({ currentToolId: null, previewToolId: null })
 
 interface ProcessTimelineToolProps {
   block: SDKToolUseBlock
@@ -14,11 +18,11 @@ interface ProcessTimelineToolProps {
 }
 
 export function ProcessTimelineTool({ block, children }: ProcessTimelineToolProps): React.ReactElement {
-  const currentToolId = React.useContext(ProcessCurrentToolContext)
+  const { currentToolId, previewToolId } = React.useContext(ProcessCurrentToolContext)
   const [manualExpansion, setManualExpansion] = React.useState<{ toolId: string | null; expanded: boolean } | null>(null)
   const expanded = manualExpansion?.toolId === currentToolId
     ? manualExpansion.expanded
-    : currentToolId === block.id
+    : previewToolId === block.id
   const contentId = React.useId()
   const label = getProcessActionLabel(block)
   const name = block.name.toLowerCase()

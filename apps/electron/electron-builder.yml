@@ -57,6 +57,13 @@ files:
   - "!node_modules/electronmon/**"
   - "!node_modules/@electron/**"
   - "!node_modules/@electron-builder/**"
+  # 字体已由 Vite 按 typography.css 引用写入 dist/renderer/assets；
+  # 只排除这三份依赖副本，不裁剪产物内的离线字形或其他 runtime 字库。
+  - "!**/node_modules/@fontsource/{source-serif-4,noto-serif-sc}{,/**/*}"
+  - "!**/node_modules/@fontsource-variable/inter{,/**/*}"
+  # 代码源码映射留在构建机供诊断，不随应用重复分发。
+  # 不使用 *.map / *.ts 通配裁剪，避免删掉运行时映射数据或 SDK 动态执行源码。
+  - "!**/node_modules/**/*.{js,mjs,cjs,css,ts,mts,cts}.map"
   # 排除 Pi SDK 纯演示/文档/sourcemap 内容，保留运行时必需文件。
   - "!node_modules/@earendil-works/*/examples/**"
   - "!node_modules/@earendil-works/*/docs/**"

@@ -34,6 +34,7 @@ export const rightPanelFixture = String.raw`
   } from '@/atoms/agent-atoms'
   import {
     activeOnDemandOverlayAtom,
+    onDemandOverlayPreferenceAtom,
     openInBigPanelAtom,
     toggleOnDemandOverlayAtom,
     closeOnDemandOverlayAtom,
@@ -282,6 +283,7 @@ export const rightPanelFixture = String.raw`
     diffFetchCount: () => diffFetchCount,
     getPreviewFile: () => store.get(previewFileMapAtom).get(sessionId),
     getActiveOverlay: () => store.get(activeOnDemandOverlayAtom),
+    getOverlayPreference: () => store.get(onDemandOverlayPreferenceAtom),
     getIsBigPanelOpen: () => store.get(currentSessionSidePanelOpenAtom),
     setMarkdownLayout: ({ side, split } = {}) => {
       const file = { filePath: 'src/index.ts', dirPath: '/workspace/carpus', previewOnly: true }
@@ -305,6 +307,7 @@ export const rightPanelFixture = String.raw`
       store.set(activeOnDemandOverlayAtom, null)
       store.set(currentSessionSidePanelOpenAtom, false)
       store.set(currentAgentSessionIdAtom, sessionId)
+      store.set(activeOnDemandOverlayAtom, null)
       store.set(agentDiffDataAtom, new Map([[sessionId + ':session', initialDiff], [sessionId, initialDiff]]))
     },
     setTheme: (theme) => {

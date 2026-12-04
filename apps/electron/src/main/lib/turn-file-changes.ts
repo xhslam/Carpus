@@ -2,7 +2,7 @@ import type { BigIntStats } from 'node:fs'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, realpathSync, unlinkSync } from 'node:fs'
 import { dirname, isAbsolute, relative, sep } from 'node:path'
 import { parseDiffFromFile } from '@pierre/diffs'
-import type { TurnFileChangeSummary, TurnFileChangesResult } from '@carpus/shared'
+import type { TurnFileChangeSummary, TurnFileChangesResult, TurnFileDiff } from '@carpus/shared'
 import { resolvePathAgainstAgentCwd } from './agent-file-path'
 import { writeTextFileAtomic } from './safe-file'
 
@@ -167,6 +167,16 @@ export class TurnFileChangeStore {
     const coveredToolIds = selected.coveredToolIds.filter(id => allowed.has(this.records.get(`${sessionId}\0${id}`)!.path))
     const undone = files.length > 0 && selected.files.filter(hasChange).every(file => file.undone)
     return { files, coveredToolIds, undone, canUndo: !undone && files.length > 0 && this.isComplete(selected, ids, allowed) }
+  }
+
+  getDiff(sessionId: string, ids: string[], path: string, allowed: ReadonlySet<string>): TurnFileDiff | null {
+    if (!allowed.has(path)) return null
+    const selected = this.select(sessionId, ids)
+    const [file] = selected.files
+    if (selected.files.length !== 1 || !file || file.path !== path || !this.isComplete(selected, ids, allowed)) return null
+    const oldContent = file.before?.content ?? ''
+    const newContent = file.after.content
+    return oldContent === newContent ? null : { oldContent, newContent }
   }
 
   private isComplete(selected: ReturnType<TurnFileChangeStore['select']>, ids: string[], allowed: ReadonlySet<string>) {

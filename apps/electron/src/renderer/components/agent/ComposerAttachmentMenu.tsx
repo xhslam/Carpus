@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Paperclip, Plus, MessageSquareText } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '@/components/ui/dropdown-menu'
 import { Tooltip, TooltipTrigger, TooltipContent } from '@/components/ui/tooltip'
@@ -15,13 +15,12 @@ export function ComposerAttachmentMenu({ onAttachContent, onReferenceConversatio
   const pendingAction = useRef<(() => void | Promise<void>) | null>(null)
   const actionTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const fallbackTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const alreadyActivatedRef = useRef(false)
+  const [open, setOpen] = useState(false)
 
   useEffect(() => () => {
     if (actionTimer.current) clearTimeout(actionTimer.current)
     if (fallbackTimer.current) clearTimeout(fallbackTimer.current)
     pendingAction.current = null
-    alreadyActivatedRef.current = false
   }, [])
 
   const executePendingAction = () => {
@@ -51,42 +50,10 @@ export function ComposerAttachmentMenu({ onAttachContent, onReferenceConversatio
     }, 350)
   }
 
-  /**
-   * Radix 的 DropdownMenuTrigger 在 pointerdown（以及 Enter/Space 的 keydown）就已经
-   * 开合菜单，随后到达的 click 不能再补发 pointerdown，否则等于第二次开合、
-   * 把刚打开的菜单立刻关掉。
-   *
-   * 这里只记录「本次激活是否已由 pointerdown/keydown 处理」，并在配对的 click 上消费掉。
-   * 旧实现用 200ms 定时器让标记自动过期：辅助技术与自动化工具常先发 pointerdown、
-   * 隔一段时间再发 detail=0 的 click，超过 200ms 后标记失效就会补发 pointerdown 关掉菜单。
-   * 改为按事件配对消费，不依赖任何时间窗口。
-   */
-  const handlePointerDown = (): void => {
-    alreadyActivatedRef.current = true
-  }
-
-  const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
-    if (event.key === 'Enter' || event.key === ' ') alreadyActivatedRef.current = true
-  }
-
-  const handleClick = (event: React.MouseEvent<HTMLButtonElement>): void => {
-    if (alreadyActivatedRef.current) {
-      alreadyActivatedRef.current = false
-      return
-    }
-    // 完全没有前置 pointerdown 的合成 click（如 `element.click()`）才补发一次交给 Radix。
-    event.currentTarget.dispatchEvent(new PointerEvent('pointerdown', {
-      bubbles: true,
-      cancelable: true,
-      pointerType: 'mouse',
-      button: 0,
-      ctrlKey: false,
-    }))
-    alreadyActivatedRef.current = false
-  }
-
+  // 鼠标、触摸和无障碍统一在完整 click 时开合；阻止 Radix 在 pointerdown 时抢先开合。
+  // 键盘方向键、Enter 和 Space 仍由 Radix 管理。
   return (
-    <DropdownMenu>
+    <DropdownMenu open={open} onOpenChange={setOpen}>
       <Tooltip>
         <TooltipTrigger asChild>
           <DropdownMenuTrigger asChild>
@@ -94,11 +61,14 @@ export function ComposerAttachmentMenu({ onAttachContent, onReferenceConversatio
               type="button"
               variant="ghost"
               size="icon"
-              className={cn(inputToolbarButtonClass, inputToolbarPlusIconClass)}
+              className={cn(inputToolbarButtonClass, inputToolbarPlusIconClass, 'titlebar-no-drag')}
               aria-label="添加附件或引用对话"
-              onPointerDown={handlePointerDown}
-              onKeyDown={handleKeyDown}
-              onClick={handleClick}
+              onPointerDown={(event) => {
+                if (event.button === 0 && !event.ctrlKey) event.preventDefault()
+              }}
+              onClick={(event) => {
+                if (!event.ctrlKey) setOpen(previous => !previous)
+              }}
             >
               <Plus />
             </Button>
@@ -109,7 +79,7 @@ export function ComposerAttachmentMenu({ onAttachContent, onReferenceConversatio
       <DropdownMenuContent
         align="start"
         side="top"
-        className="w-48"
+        className="z-[110] w-48 titlebar-no-drag"
         onCloseAutoFocus={(event) => {
           if (!pendingAction.current) return
           // 等菜单退出、焦点锁与 body pointer-events 都释放后再打开原生窗口。

@@ -147,7 +147,7 @@ import { saveTerminalPastedImage, getTerminalClipboardContent } from './lib/term
 import { getMainWindow } from './lib/main-window-store'
 import { resolveBrowserProfileKey } from './lib/browser-profile-policy'
 import { turnFileChangeStore } from './lib/turn-file-changes'
-import type { TurnFileChangesRequest } from '@carpus/shared'
+import type { TurnFileChangesRequest, TurnFileDiffRequest } from '@carpus/shared'
 import { getUnstagedChanges, invalidateGitDiffCache, getFileDiff, getUntrackedContent, revertFile, getDiffContents, listWorktrees, getWorktreeChanges, getMainRepoRoot } from './lib/git-diff-service'
 import { registerCarpusDirectoryPath, registerCarpusFilePath } from './lib/local-file-protocol'
 import { registerUpdaterIpc } from './lib/updater/updater-ipc'
@@ -1520,6 +1520,11 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.TURN_FILE_CHANGES, async (event, input: TurnFileChangesRequest) => {
     const allowed = await authorizeTurnFileChanges(event.sender.id, input)
     return turnFileChangeStore.summarize(input.sessionId, input.toolIds, allowed)
+  })
+  ipcMain.handle(IPC_CHANNELS.GET_TURN_FILE_DIFF, async (event, input: TurnFileDiffRequest) => {
+    if (typeof input?.filePath !== 'string') throw new Error('无效的文件差异请求。')
+    const allowed = await authorizeTurnFileChanges(event.sender.id, input)
+    return turnFileChangeStore.getDiff(input.sessionId, input.toolIds, input.filePath, allowed)
   })
   ipcMain.handle(IPC_CHANNELS.UNDO_TURN_FILE_CHANGES, async (event, input: TurnFileChangesRequest) => {
     const allowed = await authorizeTurnFileChanges(event.sender.id, input)

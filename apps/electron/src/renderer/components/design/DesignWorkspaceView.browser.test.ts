@@ -35,8 +35,8 @@ beforeAll(async () => {
         if(options.html)store.set(agentSessionDraftHtmlAtom,new Map([['session-a',options.html]]));
         if(options.attachment)store.set(agentSessionPendingFilesAtom,new Map([['session-a',[options.attachment]]]));
         store.set(currentSessionSidePanelOpenAtom,false);store.set(browserPanelMinimizedMapAtom,new Map([['session-a',true]]));
-        root.render(React.createElement(Provider,{store},React.createElement(DesignWorkspaceView,{workspaceId:'a',sessionId:options.noSession?undefined:'session-a',embedded:options.embedded??false})));
-        await until(()=>document.querySelector('[aria-label="design 作品库"]'));await until(()=>!document.body.innerText.includes('正在加载作品'));
+        root.render(React.createElement(Provider,{store},React.createElement(DesignWorkspaceView,{workspaceId:'a',sessionId:options.noSession?undefined:'session-a',embedded:options.embedded??false,mode:options.whiteboard?'whiteboard':'design'})));
+        await until(()=>document.querySelector(options.whiteboard?'[aria-label="白板库"]':'[aria-label="design 作品库"]'));await until(()=>!document.body.innerText.includes('正在加载作品'));
       },
       fill(selector,value){const el=document.querySelector(selector);Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}))},
       async remount(){root.render(null);await new Promise(r=>setTimeout(r,30));root.render(React.createElement(Provider,{store},React.createElement(DesignWorkspaceView,{workspaceId:'a',sessionId:'session-a'})));await until(()=>document.querySelector('[aria-label="design 创作工作台"]'))},
@@ -53,26 +53,26 @@ beforeAll(async () => {
 afterAll(async () => { await renderer?.dispose() })
 
 describe('Given 完整 design 作品库和创作工作台', () => {
-  test('When 首次打开 Then 六类内置编辑器直接可用，不显示下载、安装或 API Key 配置', async () => {
+  test('When 首次打开 Then 五类内置编辑器直接可用，不显示下载、安装或 API Key 配置', async () => {
     const result = await renderer.run(`
       const t=window.designTest;await t.mount();
-      const types=['设计画布','白板','幻灯片','设计系统','数据看板','动画'];
+      const types=['设计画布','幻灯片','设计系统','数据看板','动画'];
       return {installed:t.calls.filter(call=>call[0]==='install'),noDownload:!document.body.innerText.includes('安装完整运行包'),noDialog:!document.querySelector('[role="alertdialog"]'),noKey:!document.querySelector('input[type="password"]'),ready:types.every(label=>[...document.querySelectorAll('button')].some(button=>button.textContent.startsWith(label)&&!button.disabled))};
     `)
     expect(result).toEqual({ installed: [], noDownload: true, noDialog: true, noKey: true, ready: true })
   }, 30_000)
-  test('When 在宽屏和窄屏查看六个入口 Then 始终两列三行且不横向溢出', async () => {
+  test('When 在宽屏和窄屏查看五个入口 Then 始终两列三行且不横向溢出', async () => {
     const result = await renderer.run(`
       const t=window.designTest;await t.mount();const root=document.getElementById('root');const layouts=[];
       for(const width of [1200,600,300]){
         root.style.width=width+'px';await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
         const first=[...document.querySelectorAll('button')].find(button=>button.textContent.startsWith('设计画布'));
         const grid=first.parentElement;const cards=[...grid.children].map(card=>card.getBoundingClientRect());
-        layouts.push({count:cards.length,twoColumns:cards[0].top===cards[1].top&&cards[1].left>cards[0].left,threeRows:cards[2].top===cards[3].top&&cards[4].top===cards[5].top&&cards[2].top>cards[0].top&&cards[4].top>cards[2].top,fits:grid.scrollWidth<=grid.clientWidth+1});
+        layouts.push({count:cards.length,twoColumns:cards[0].top===cards[1].top&&cards[1].left>cards[0].left,threeRows:cards[2].top===cards[3].top&&cards[2].top>cards[0].top&&cards[4].top>cards[2].top,fits:grid.scrollWidth<=grid.clientWidth+1});
       }
       root.style.width='';return layouts;
     `)
-    expect(result).toEqual(Array.from({length:3},()=>({count:6,twoColumns:true,threeRows:true,fits:true})))
+    expect(result).toEqual(Array.from({length:3},()=>({count:5,twoColumns:true,threeRows:true,fits:true})))
   }, 30_000)
   test('When 内置资源不完整 Then 显示资源错误且不提供运行时下载流程', async () => {
     const result = await renderer.run(`
@@ -92,7 +92,11 @@ describe('Given 完整 design 作品库和创作工作台', () => {
   }, 30_000)
   test('When 创建白板 Then 复用 Carpus 聊天且不再挂载内联编辑器', async () => {
     const result = await renderer.run(`
-      const t=window.designTest;await t.mount();[...document.querySelectorAll('button')].find(button=>button.textContent.startsWith('白板')).click();
+      const t=window.designTest;await t.mount({artifacts:[t.make('legacy','whiteboard','旧白板')]});
+      if(document.body.innerText.includes('旧白板') || document.querySelector('option[value=whiteboard]')) throw Error('Design 仍显示白板');
+      await t.mount({whiteboard:true,artifacts:[t.make('legacy','whiteboard','旧白板'),t.make('canvas','canvas','旧画布')]});
+      if(!document.body.innerText.includes('旧白板') || document.body.innerText.includes('旧画布')) throw Error('白板库未正确分流');
+      t.button('新建白板').click();
       await t.until(()=>document.querySelector('input[id^="design-name"]'));t.fill('input[id^="design-name"]','架构白板');await new Promise(r=>setTimeout(r,20));t.button('创建并打开').click();
       await t.until(()=>document.querySelector('[data-testid="design-agent"]'));
       return {created:t.calls.find(call=>call[0]==='create')[1],session:document.querySelector('[data-testid="design-agent"]').dataset.session,editor:!!document.querySelector('[data-testid="design-editor"]')};

@@ -7,7 +7,12 @@ import { rightPanelFixture } from './right-panel-fixture'
 
 const artifacts = process.env.ARTIFACTS_DIR || join(tmpdir(), 'carpus-right-panel-visual')
 mkdirSync(artifacts, { recursive: true })
-const boot = `await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"]'));`
+const boot = `
+  window.onDemandTest.resetState();
+  await window.onDemandTest.until(() => !document.querySelector('[data-testid="on-demand-overlay-panel"]'));
+  await window.onDemandTest.until(() => document.querySelector('[data-testid="on-demand-right-panel-nav"]'));
+  await window.onDemandTest.delay(240);
+`
 const openChanges = `${boot}
   window.onDemandTest.inject1181Changes();
   window.onDemandTest.toggleOverlay('changes');
@@ -44,6 +49,7 @@ interface PanelMetrics {
   chatBefore: number
   chatAfter: number
   icons: number
+  hasWhiteboard: boolean
 }
 
 // 原生 Chromium 冷启动可能超过 Bun 的 5 秒默认限时。
@@ -164,6 +170,7 @@ describe('Given 新版按需右侧组件与已完成六步视觉', () => {
           lastBottomFade: getComputedStyle(scroll).getPropertyValue('--scroll-fade-bottom').trim(),
           chatBefore, chatAfter: chat.getBoundingClientRect().width,
           icons: nav.querySelectorAll('button[data-icon-button="true"]').length,
+          hasWhiteboard: !!nav.querySelector('button[data-icon-button="true"][aria-label="白板"]'),
         };
       `, { screenshot: join(artifacts, `six-step-${theme}-changes.png`) })
       expect(result.backgroundDelta).toBeGreaterThanOrEqual(3)
@@ -190,7 +197,8 @@ describe('Given 新版按需右侧组件与已完成六步视觉', () => {
       expect(result.lastTopFade).toBe('24px')
       expect(result.lastBottomFade).toBe('0px')
       expect(result.chatAfter).toBeLessThan(result.chatBefore)
-      expect(result.icons).toBe(4)
+      expect(result.icons).toBe(5)
+      expect(result.hasWhiteboard).toBe(true)
     })
   }
 
@@ -298,7 +306,7 @@ describe('Given 新版按需右侧组件与已完成六步视觉', () => {
     `, { hoverSelector: '[data-testid="on-demand-right-panel-nav"] button' })
     expect(result.translate).toBe('0px -1px')
     expect(result.duration).toBe('0.18s')
-    expect(result.markers).toBe(4)
+    expect(result.markers).toBe(5)
     expect(result.scales).toBe(0)
   })
 
@@ -352,4 +360,50 @@ describe('Given 新版按需右侧组件与已完成六步视觉', () => {
     expect(result.disclosure).toBe(0)
     expect(result.rowHeight).toBeGreaterThanOrEqual(34)
   })
+
+  for (const theme of ['light', 'dark', 'terminal'] as const) {
+    test(`When ${theme} 工作台框架内显示右上角改动面板 Then 四周保留12px圆角与1px柔和边框`, async () => {
+      const result = await harness.run<{
+        radii: string[]
+        borders: string[]
+        borderColor: string
+        backgroundDelta: number
+      }>(`${boot}
+        const root = document.getElementById('root');
+        const frame = root.firstElementChild;
+        root.classList.add('carpus-workbench');
+        frame.classList.add('carpus-workbench-frame');
+        document.documentElement.classList.toggle('dark', '${theme}' !== 'light');
+        document.documentElement.classList.toggle('theme-terminal-dark', '${theme}' === 'terminal');
+        try {
+          ${openChanges}
+          const panel = document.querySelector('[data-testid="on-demand-overlay-panel"]');
+          const style = getComputedStyle(panel);
+          const probe = document.createElement('div');
+          probe.style.backgroundColor = 'hsl(var(--content-area))';
+          panel.append(probe);
+          const base = getComputedStyle(probe).backgroundColor;
+          probe.remove();
+          const ctx = document.createElement('canvas').getContext('2d');
+          const rgb = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3); };
+          const a = rgb(style.backgroundColor), b = rgb(base);
+          return {
+            radii: [style.borderTopLeftRadius, style.borderTopRightRadius, style.borderBottomRightRadius, style.borderBottomLeftRadius],
+            borders: [style.borderTopWidth, style.borderRightWidth, style.borderBottomWidth, style.borderLeftWidth],
+            borderColor: style.borderTopColor,
+            backgroundDelta: Math.max(...a.map((value, i) => Math.abs(value - b[i]))),
+          };
+        } finally {
+          document.documentElement.classList.remove('dark', 'theme-terminal-dark');
+          frame.classList.remove('carpus-workbench-frame');
+          root.classList.remove('carpus-workbench');
+        }
+      `)
+      expect(result.radii).toEqual(['12px', '12px', '12px', '12px'])
+      expect(result.borders).toEqual(['1px', '1px', '1px', '1px'])
+      expect(result.borderColor).toBe(theme === 'light' ? 'rgba(20, 20, 19, 0.08)' : 'rgba(250, 249, 245, 0.08)')
+      expect(result.backgroundDelta).toBeGreaterThanOrEqual(3)
+      expect(result.backgroundDelta).toBeLessThanOrEqual(12)
+    })
+  }
 })

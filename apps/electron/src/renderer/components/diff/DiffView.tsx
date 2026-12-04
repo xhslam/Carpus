@@ -23,6 +23,8 @@ interface DiffViewProps {
   newContent: string
   filePath: string
   viewMode: 'split' | 'unified'
+  highlightChanges?: boolean
+  revealFirstChange?: boolean
 }
 
 function countLines(content: string): number {
@@ -34,8 +36,37 @@ function countLines(content: string): number {
   return count
 }
 
-export const DiffView = React.memo(function DiffView({ oldContent, newContent, filePath, viewMode }: DiffViewProps): React.ReactElement {
+export const DiffView = React.memo(function DiffView({ oldContent, newContent, filePath, viewMode, highlightChanges = false, revealFirstChange = false }: DiffViewProps): React.ReactElement {
   const theme = useAtomValue(resolvedThemeAtom)
+  const scrollRef = React.useRef<HTMLDivElement>(null)
+  const hostRef = React.useRef<HTMLElement | null>(null)
+  const revealedRef = React.useRef(false)
+  const revealFrame = React.useRef(0)
+  const reveal = React.useCallback(() => {
+    if (!revealFirstChange || revealedRef.current || revealFrame.current) return
+    revealFrame.current = requestAnimationFrame(() => {
+      revealFrame.current = 0
+      const viewport = scrollRef.current
+      const line = hostRef.current?.shadowRoot?.querySelector('[data-line][data-line-type="change-addition"], [data-line][data-line-type="change-deletion"]')
+      if (!viewport?.clientHeight || !line) return
+      const bounds = viewport.getBoundingClientRect()
+      viewport.scrollTop += line.getBoundingClientRect().top - bounds.top - bounds.height / 3
+      revealedRef.current = true
+    })
+  }, [revealFirstChange])
+
+  React.useLayoutEffect(() => {
+    reveal()
+    return () => {
+      cancelAnimationFrame(revealFrame.current)
+      revealFrame.current = 0
+    }
+  }, [reveal])
+
+  const handlePostRender = React.useCallback((host: HTMLElement) => {
+    hostRef.current = host
+    reveal()
+  }, [reveal])
 
   const oldLines = React.useMemo(() => countLines(oldContent), [oldContent])
   const newLines = React.useMemo(() => countLines(newContent), [newContent])
@@ -55,8 +86,10 @@ export const DiffView = React.memo(function DiffView({ oldContent, newContent, f
     diffStyle: viewMode,
     theme: { dark: 'one-dark-pro' as const, light: 'one-light' as const },
     disableFileHeader: true,
-    diffIndicators: 'bars' as const,
+    diffIndicators: highlightChanges ? 'classic' as const : 'bars' as const,
     hunkSeparators: 'line-info' as const,
+    expandUnchanged: highlightChanges,
+    onPostRender: highlightChanges ? handlePostRender : undefined,
     lineDiffType: 'none' as const,
     overflow: 'scroll' as const,
     themeType: theme as 'light' | 'dark' | 'system',
@@ -76,8 +109,8 @@ export const DiffView = React.memo(function DiffView({ oldContent, newContent, f
     --diffs-bg-deletion-emphasis: hsl(var(--primary) / 0.16);
         --diffs-addition-base: hsl(var(--success));
         --diffs-deletion-base: hsl(var(--destructive));
-        --diffs-addition-bg: hsl(var(--muted));
-        --diffs-deletion-bg: hsl(var(--primary) / 0.08);
+        --diffs-addition-bg: ${highlightChanges ? 'light-dark(rgb(22 128 66 / 18%), rgb(73 197 118 / 20%))' : 'hsl(var(--muted))'};
+        --diffs-deletion-bg: ${highlightChanges ? 'light-dark(rgb(198 50 51 / 15%), rgb(244 96 100 / 20%))' : 'hsl(var(--primary) / 0.08)'};
         --diffs-separator-bg: hsl(var(--background));
         --diffs-gap-style: 3px solid hsl(var(--content-area));
         --diffs-scrollbar-thumb: light-dark(hsl(var(--muted-foreground) / 0.6), hsl(var(--muted-foreground) / 0.2));
@@ -133,7 +166,7 @@ export const DiffView = React.memo(function DiffView({ oldContent, newContent, f
         background-color: hsl(var(--content-area)) !important;
       }
     `,
-  }), [viewMode, theme])
+  }), [viewMode, theme, highlightChanges, handlePostRender])
 
   if (tooLarge) {
     return (
@@ -154,7 +187,7 @@ export const DiffView = React.memo(function DiffView({ oldContent, newContent, f
   }
 
   return (
-    <div className="h-full diff-scroll bg-content-area overflow-auto">
+    <div ref={scrollRef} className="h-full diff-scroll bg-content-area overflow-auto">
       <MultiFileDiff oldFile={oldFile} newFile={newFile} options={options} className="h-full" />
     </div>
   )

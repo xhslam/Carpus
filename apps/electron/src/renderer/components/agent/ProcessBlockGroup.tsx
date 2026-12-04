@@ -18,6 +18,7 @@ import type {
   SDKContentBlock,
   SDKTextBlock,
   SDKThinkingBlock,
+  SDKToolUseBlock,
 } from '@carpus/shared'
 
 interface ProcessBlockGroupProps {
@@ -41,6 +42,7 @@ const EMPTY_ACTIVITIES: ToolActivity[] = []
 const PROCESS_GROUP_VIEWPORT_HEIGHT = 320
 const PROCESS_GROUP_LIVE_CHILD_WINDOW = 4
 const PROCESS_GROUP_COLLAPSE_DURATION_MS = 320
+const PROCESS_TOOL_PREVIEW_DURATION_MS = 2_000
 const PROCESS_GROUP_FOLLOW_BOTTOM_THRESHOLD = 24
 const PROGRESS_SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '])
 
@@ -153,6 +155,23 @@ export function ProcessBlockGroup({
   const stableProcessBlocksRef = React.useRef(blocks)
   stableProcessBlocksRef.current = stabilizeProcessBlockReferences(stableProcessBlocksRef.current, blocks)
   const stableProcessBlocks = stableProcessBlocksRef.current
+  const latestTool = isStreaming
+    ? stableProcessBlocks.findLast((block): block is SDKToolUseBlock => (
+        block.type === 'tool_use' && typeof block.id === 'string' && isVisibleProcessBlock(block)
+      ))
+    : undefined
+  const currentToolId = latestTool?.id ?? null
+  const [expiredPreviewToolId, setExpiredPreviewToolId] = React.useState<string | null>(null)
+  const previewToolId = currentToolId === expiredPreviewToolId ? null : currentToolId
+  const currentTool = React.useMemo(() => ({ currentToolId, previewToolId }), [currentToolId, previewToolId])
+
+  // 每次工具切换只自动预览一次；结果增量和日志的开关都不会重置计时。
+  React.useEffect(() => {
+    if (!currentToolId) return
+    const timer = window.setTimeout(() => setExpiredPreviewToolId(currentToolId), PROCESS_TOOL_PREVIEW_DURATION_MS)
+    return () => window.clearTimeout(timer)
+  }, [currentToolId])
+
   const keepProgressViewport = false
   const shouldShowContent = isContentExpanded || shouldRenderContent
   const visibleChildren = shouldShowContent ? renderChildren() : null
@@ -259,9 +278,6 @@ export function ProcessBlockGroup({
       .filter((item): item is { child: React.ReactNode; block: SDKContentBlock } => !!item.block && isVisibleProcessBlock(item.block))
     const liveStart = Math.max(0, childArray.length - PROCESS_GROUP_LIVE_CHILD_WINDOW)
     const activeKeys = new Set<string>()
-    const currentToolId = isStreaming
-      ? childArray.flatMap(({ block }) => block.type === 'tool_use' && typeof block.id === 'string' ? [block.id] : []).at(-1) ?? null
-      : null
 
     const rendered = childArray.map(({ child, block }, i) => {
       const key = getProcessChildKey(child, i)
@@ -285,9 +301,7 @@ export function ProcessBlockGroup({
           isStreaming={isStreaming}
           isLast={isLast}
         >
-          <ProcessCurrentToolContext.Provider value={currentToolId}>
-            <StableProcessChild child={stableChild} />
-          </ProcessCurrentToolContext.Provider>
+          <StableProcessChild child={stableChild} />
         </ProcessTimelineStep>
       )
     })
@@ -346,7 +360,9 @@ export function ProcessBlockGroup({
           }}
         >
           <div ref={contentInnerRef} className="pl-1">
-            {renderContentChildren()}
+            <ProcessCurrentToolContext.Provider value={currentTool}>
+              {renderContentChildren()}
+            </ProcessCurrentToolContext.Provider>
           </div>
         </div>
       )}

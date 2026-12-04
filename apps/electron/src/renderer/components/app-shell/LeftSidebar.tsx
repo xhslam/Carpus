@@ -993,23 +993,6 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
     setActiveView('design')
   }, [setActiveView])
 
-  const handleOpenProjects = React.useCallback((): void => {
-    setViewMode('active')
-    setProjectsSectionCollapsed(false)
-    const revealProjects = (): void => {
-      const scroller = sidebarRootRef.current?.querySelector<HTMLElement>('[data-sidebar-scroll="active"]')
-      const heading = sidebarRootRef.current?.querySelector<HTMLElement>('[data-sidebar-projects]')
-      if (!scroller || !heading) return
-      const offset = heading.getBoundingClientRect().top - scroller.getBoundingClientRect().top
-      const targetTop = scroller.scrollTop + offset
-      scroller.scrollTo({
-        top: targetTop,
-        behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
-      })
-    }
-    requestAnimationFrame(revealProjects)
-  }, [setViewMode])
-
   /** MCP/Skills 为同一低频管理入口；在右侧工作区中一次展开两个独立 Tab，保留 Skills 为当前焦点。 */
   const handleOpenMcpSkillsComponents = React.useCallback((): void => {
     if (!currentAgentSessionId) {
@@ -2628,64 +2611,6 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
       }
     }
 
-    rows.push({
-      id: 'agent-projects-heading',
-      estimateSize: 48,
-      content: (
-        <div data-sidebar-projects="" className="pt-4">
-          <SidebarGroupHeading
-            label="项目"
-            collapsed={projectsSectionCollapsed}
-            onToggle={() => setProjectsSectionCollapsed((previous) => !previous)}
-          >
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <button
-                  data-icon-button="true"
-                  type="button"
-                  disabled={!hasExpandedProject}
-                  onClick={() => setCollapsedWorkspaceIds(new Set(displayProjectGroups.map((group) => group.workspace.id)))}
-                  className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground titlebar-no-drag disabled:pointer-events-none disabled:opacity-30"
-                  aria-label="折叠所有项目"
-                >
-                  <ChevronsDownUp size={15} strokeWidth={1.6} />
-                </button>
-              </TooltipTrigger>
-              <TooltipContent side="top">折叠所有项目</TooltipContent>
-            </Tooltip>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <button
-                  data-icon-button="true"
-                  type="button"
-                  aria-label="新建项目"
-                  className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground titlebar-no-drag"
-                >
-                  <Plus size={16} strokeWidth={1.6} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="end"
-                className="w-48"
-                onCloseAutoFocus={(event) => {
-                  if (newProjectInputRef.current) event.preventDefault()
-                }}
-              >
-                <DropdownMenuItem onSelect={handleStartCreateProject}>
-                  <FolderPlus size={15} aria-label="新建空白项目" />
-                  <span>新建空白项目</span>
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void handleCreateProjectFromFolder()}>
-                  <FolderInput size={15} aria-label="从本地文件夹创建项目" />
-                  <span>从本地文件夹创建项目</span>
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </SidebarGroupHeading>
-        </div>
-      ),
-    })
-
     if (!projectsSectionCollapsed) {
       for (const group of displayProjectGroups) {
         if (!pinnedProjectIds.includes(group.workspace.id)) pushProjectRows(group, false)
@@ -2703,10 +2628,8 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
     dragProjectId,
     expandedDelegationParentIds,
     expandedProjectPreviewIds,
-    hasExpandedProject,
     handleAgentRename,
     handleConfigureProject,
-    handleCreateProjectFromFolder,
     handleProjectDragEnd,
     handleProjectDragLeave,
     handleProjectDragOver,
@@ -2717,7 +2640,6 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
     handleRequestMove,
     handleSelectAgentSession,
     handleSelectProject,
-    handleStartCreateProject,
     handleToggleProjectCollapse,
     handleToggleProjectPin,
     handleToggleProjectPreview,
@@ -2829,14 +2751,6 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
             </span>
           )}
         />
-        {viewMode === 'active' && (
-          <WorkspaceComponentSidebarEntry
-            label="项目"
-            icon={<SidebarProjectIcon size={18} />}
-            active={false}
-            onClick={handleOpenProjects}
-          />
-        )}
         <WorkspaceComponentSidebarEntry
           label="Design"
           icon={<Copy size={18} />}
@@ -2877,6 +2791,60 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
           onClick={handleOpenMarkdown}
         />
       </nav>
+
+      {viewMode === 'active' && (
+      <div data-sidebar-projects="" className="shrink-0 pt-3">
+        <SidebarGroupHeading
+          label="项目"
+          collapsed={projectsSectionCollapsed}
+          onToggle={() => setProjectsSectionCollapsed((previous) => !previous)}
+        >
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                data-icon-button="true"
+                type="button"
+                disabled={!hasExpandedProject}
+                onClick={() => setCollapsedWorkspaceIds(new Set(displayProjectGroups.map((group) => group.workspace.id)))}
+                className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground titlebar-no-drag disabled:pointer-events-none disabled:opacity-30"
+                aria-label="折叠所有项目"
+              >
+                <ChevronsDownUp size={15} strokeWidth={1.6} />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="top">折叠所有项目</TooltipContent>
+          </Tooltip>
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <button
+                data-icon-button="true"
+                type="button"
+                aria-label="新建项目"
+                className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground titlebar-no-drag"
+              >
+                <Plus size={16} strokeWidth={1.6} />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              className="w-48"
+              onCloseAutoFocus={(event) => {
+                if (newProjectInputRef.current) event.preventDefault()
+              }}
+            >
+              <DropdownMenuItem onSelect={handleStartCreateProject}>
+                <FolderPlus size={15} aria-label="新建空白项目" />
+                <span>新建空白项目</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => void handleCreateProjectFromFolder()}>
+                <FolderInput size={15} aria-label="从本地文件夹创建项目" />
+                <span>从本地文件夹创建项目</span>
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </SidebarGroupHeading>
+      </div>
+      )}
 
       {viewMode === 'active' && creatingProject && (
         <div className="shrink-0 pt-2">

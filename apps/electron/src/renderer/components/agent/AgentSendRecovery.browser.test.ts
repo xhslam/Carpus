@@ -31,6 +31,7 @@ beforeAll(async () => {
     import { intelligentUiEnabledAtom, richTextRenderingEnabledAtom } from '@/atoms/ui-preferences'
     import * as atoms from '@/atoms/agent-atoms'
     import { quotedSelectionMapAtom } from '@/atoms/preview-atoms'
+    import { getLastFocusedVoiceInputId, VOICE_DICTATION_INSERT_EVENT, VOICE_DICTATION_PREVIEW_EVENT } from '@/lib/voice-input-focus'
     import '@/styles/globals.css'
     const delay = (ms = 25) => new Promise(resolve => setTimeout(resolve, ms));
     const errors = [];
@@ -141,6 +142,13 @@ beforeAll(async () => {
         const key = () => document.querySelector('.tiptap').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
         if (options.initialText !== '') editor().commands.insertContent(options.initialText ?? '<p>失败草稿<strong>保留格式</strong></p>');
         return { store, root, calls, routes, saves, retries, created, disk, cancellations, refUpdates, queuedAccepted, editor, key, resolveRetry: () => resolveRetry(),
+          voice: (kind, sessionId, text) => {
+            const targetInputId = getLastFocusedVoiceInputId();
+            if (!targetInputId) throw new Error('未定位会话输入框的语音目标');
+            return !window.dispatchEvent(new CustomEvent(kind === 'preview' ? VOICE_DICTATION_PREVIEW_EVENT : VOICE_DICTATION_INSERT_EVENT, {
+              detail: { sessionId, text, targetInputId }, cancelable: true,
+            }));
+          },
           refs: () => store.get(atoms.agentSessionsAtom).find(s=>s.id==='a')?.contextRefs??[],
           changeRefs: mode => store.set(atoms.agentSessionsAtom,prev=>prev.map(s=>s.id==='a'?{...s,contextRefs:mode==='append'?[reference,{...reference,refId:'ref_new',titleAtAttach:'新引用'}]:[{...reference,mode:'live'}]}:s)),
           resolve: () => resolveSend({ disposition: 'queued' }),
@@ -214,6 +222,27 @@ describe('Given 真实 AgentView 与可控的拒绝 IPC', () => {
       }, 30_000)
     }
   }
+  test('When 发送仍在收尾的听写 Then 旧转录不会进入下一条草稿，新听写仍可回填', async () => {
+    expect(await renderer.run<{ sent: string; afterLatePreview: string; afterLateFinal: string; lateFinalHandled: boolean; afterNewVoice: string }>(`
+      const api = window.sendRecovery, f = await api.mount({ initialText: '' });
+      document.querySelector('.tiptap').dispatchEvent(new FocusEvent('focus'));
+      f.voice('preview', 'sent-voice', '已发送语音');
+      if (f.editor().getText() !== '已发送语音') throw new Error('语音预览未回填');
+      f.key(); await api.until(() => f.calls.length === 1 && f.editor().isEmpty);
+      f.resolve();
+      f.editor().commands.insertContent('下一条');
+      f.voice('preview', 'sent-voice', '已发送语音中间稿');
+      const afterLatePreview = f.editor().getText();
+      const lateFinalHandled = f.voice('final', 'sent-voice', '已发送语音最终稿');
+      const afterLateFinal = f.editor().getText();
+      f.editor().commands.setTextSelection(f.editor().state.doc.content.size - 1);
+      f.voice('preview', 'new-voice', '新录音预览');
+      f.voice('final', 'new-voice', '新录音');
+      const result = { sent: f.calls[0].rawUserMessage, afterLatePreview, afterLateFinal, lateFinalHandled, afterNewVoice: f.editor().getText() };
+      f.root.unmount(); return result;
+    `)).toEqual({ sent: '已发送语音', afterLatePreview: '下一条', afterLateFinal: '下一条', lateFinalHandled: true, afterNewVoice: '下一条新录音' })
+  }, 30_000)
+
   test('When 工作中排队后撤回 Then 正文和附件回到输入框，保留新草稿与新选区且清除暂存日志', async () => {
     expect(await renderer.run<{ queued: number; mainQueued: number; disk: number; files: number; oldText: boolean; newText: boolean; html: boolean; quote: string; inlineQuote: boolean }>(`
       const api = window.sendRecovery, f = await api.mount({ streaming: true, trackMainQueue: true, attachment: true, quote: true });

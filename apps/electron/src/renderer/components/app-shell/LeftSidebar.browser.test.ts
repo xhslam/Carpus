@@ -294,7 +294,7 @@ describe('Given 真实 Chromium 中的 Carpus 左侧栏', () => {
       return { brand, titleFits, labels, states, components: state.componentTabs, session: state.agent, project: state.workspace, view: state.view, hasLegacyPromotion };
     `)
     expect(result).toEqual({
-      brand: 'Carpus', titleFits: true, labels: ['搜索', '项目', 'Design', 'Code', 'MCP/skills', '定时任务', 'Markdown'],
+      brand: 'Carpus', titleFits: true, labels: ['搜索', 'Design', 'Code', 'MCP/skills', '定时任务', 'Markdown'],
       states: [
         { label: 'Markdown', tab: 'markdown', current: 'page' },
         { label: '定时任务', tab: 'automations', current: 'page' }, { label: 'MCP/skills', tab: 'skills', current: 'page' },
@@ -508,33 +508,33 @@ describe('Given Computer Use 已改为按需工具', () => {
 })
 
 describe('Given 可滚动且可收起的项目分组', () => {
-  test('When 列表滚动后点击顶部项目入口 Then 展开分组并定位到项目标题', async () => {
-    const result = await renderer.run<{ insideScroll: boolean; revealed: boolean; collapsed: boolean; restored: boolean; navigationFits: boolean }>(`
+  test('When 滚动项目与会话列表 Then 项目标题位置固定且仍可展开、折叠和新建', async () => {
+    const result = await renderer.run<{ fixed: boolean; collapsed: boolean; restored: boolean; canCreate: boolean }>(`
       const api = window.leftSidebarRegression, now = Date.now();
       const fixture = await api.mount({ agents: Array.from({ length: 30 }, (_, i) => ({
         id: 'scroll-test-' + i, title: '长列表会话 ' + i, workspaceId: 'project-a', createdAt: now, updatedAt: now - i,
       })) });
       fixture.button('查看「Carpus 项目」的全部会话').click();
       await api.until(() => fixture.row('scroll-test-29'));
-      const scroll = document.querySelector('.carpus-sidebar .overflow-y-auto');
-      const collapseBtn = fixture.button('折叠所有项目');
-      const insideScroll = scroll.contains(collapseBtn);
+      const scroll = document.querySelector('[data-sidebar-scroll="active"]');
+      const heading = document.querySelector('[data-sidebar-projects]');
+      const top = heading.getBoundingClientRect().top;
       scroll.scrollTop = 200;
-      await api.delay(60);
+      await api.until(() => scroll.scrollTop > 0);
+      const fixed = !scroll.contains(heading) && Math.abs(heading.getBoundingClientRect().top - top) < 1
+        && heading.getBoundingClientRect().bottom <= scroll.getBoundingClientRect().top;
       fixture.button('收起项目').click();
       await api.until(() => !fixture.row('scroll-test-0'));
       const collapsed = fixture.button('展开项目').getAttribute('aria-expanded') === 'false';
-      fixture.button('项目').click();
-      await api.until(() => fixture.row('scroll-test-0') && Math.abs(document.querySelector('[data-sidebar-projects]').getBoundingClientRect().top - scroll.getBoundingClientRect().top) < 2);
-      const heading = document.querySelector('[data-sidebar-projects]').getBoundingClientRect();
-      const revealed = heading.top >= scroll.getBoundingClientRect().top - 1 && heading.bottom <= scroll.getBoundingClientRect().bottom;
-      const restored = fixture.button('收起项目').getAttribute('aria-expanded') === 'true' && !!fixture.row('scroll-test-0');
-      const navigation = document.querySelector('nav[aria-label="工作区"]').getBoundingClientRect();
-      const navigationFits = navigation.top >= 0 && navigation.bottom <= scroll.getBoundingClientRect().top;
+      fixture.button('展开项目').click();
+      await api.until(() => fixture.row('scroll-test-0'));
+      const restored = fixture.button('收起项目').getAttribute('aria-expanded') === 'true';
+      await api.openMenu(fixture.button('新建项目'));
+      const canCreate = [...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent.trim() === '新建空白项目');
       fixture.root.unmount();
-      return { insideScroll, revealed, collapsed, restored, navigationFits };
+      return { fixed, collapsed, restored, canCreate };
     `)
-    expect(result).toEqual({ insideScroll: true, revealed: true, collapsed: true, restored: true, navigationFits: true })
+    expect(result).toEqual({ fixed: true, collapsed: true, restored: true, canCreate: true })
   }, 30_000)
 })
 
@@ -550,8 +550,8 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
       await api.openMenu(project().closest('.carpus-sidebar-project').querySelector('[aria-label="项目菜单"]'));
       await api.chooseMenu('置顶项目');
       await api.until(() => fixture.button('收起已置顶'));
-      const heading = document.querySelector('[data-sidebar-projects]');
-      const aboveHeading = !!(project().compareDocumentPosition(heading) & Node.DOCUMENT_POSITION_FOLLOWING);
+      const pinnedHeading = fixture.button('收起已置顶');
+      const underPinned = !!(pinnedHeading.compareDocumentPosition(project()) & Node.DOCUMENT_POSITION_FOLLOWING);
       const preview = fixture.button('查看「Carpus 项目」的全部会话');
       const count = document.querySelectorAll('[data-session-switch-id^="project-thread-"]').length;
       fixture.button('收起已置顶').click();
@@ -561,9 +561,10 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
       await api.openMenu(project().closest('.carpus-sidebar-project').querySelector('[aria-label="项目菜单"]'));
       await api.chooseMenu('取消置顶项目');
       await api.until(() => project() && !fixture.button('收起已置顶'));
-      const restored = !!(heading.compareDocumentPosition(project()) & Node.DOCUMENT_POSITION_FOLLOWING);
+      fixture.button('收起项目').click();
+      await api.until(() => !project());
       fixture.root.unmount();
-      return aboveHeading && !!preview && count === 7 && restored;
+      return underPinned && !!preview && count === 7;
     `)
     expect(result).toBe(true)
   }, 30_000)
@@ -634,7 +635,7 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
       fixture.root.unmount();
       return { labels, pinnedCollapsed, restored, childExpanded, childCollapsed, railAligned, markerHollow, railEndsAtPreview, heights, border, pinnedIcon, pinnedPreviewCount, pinnedExpandedCount, pinnedRestoredCount, padding };
     `)
-    expect(result.labels).toEqual(['搜索', '项目', 'Design', 'Code', 'MCP/skills', '定时任务', 'Markdown'])
+    expect(result.labels).toEqual(['搜索', 'Design', 'Code', 'MCP/skills', '定时任务', 'Markdown'])
     expect(result.pinnedCollapsed).toBe(true)
     expect(result.restored).toBe(true)
     expect(result.childExpanded).toBe(true)

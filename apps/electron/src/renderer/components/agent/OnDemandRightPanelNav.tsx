@@ -8,7 +8,8 @@
 
 import * as React from 'react'
 import { useAtomValue, useSetAtom } from 'jotai'
-import { FileDiff, FolderOpen, PanelLeft, PanelRight, Split } from 'lucide-react'
+import { FileDiff, FolderOpen, PanelLeft, PanelRight, Split, SquarePen } from 'lucide-react'
+import { activeViewAtom } from '@/atoms/active-view'
 import { cn } from '@/lib/utils'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
@@ -35,7 +36,6 @@ import {
   activeOnDemandOverlayAtom,
   agentDiffStatusAtom,
   toggleOnDemandOverlayAtom,
-  closeOnDemandOverlayAtom,
   openInBigPanelAtom,
 } from '@/atoms/on-demand-panel-atoms'
 import { formatBadgeNumber, calculateDiffBadgeStats } from '@/lib/right-panel-badge'
@@ -75,7 +75,8 @@ export function OnDemandRightPanelNav(props: OnDemandRightPanelNavProps): React.
 function OnDemandIconNav({ sessionId }: { sessionId: string }): React.ReactElement | null {
   const activeOverlay = useAtomValue(activeOnDemandOverlayAtom)
   const toggleOverlay = useSetAtom(toggleOnDemandOverlayAtom)
-  const closeOverlay = useSetAtom(closeOnDemandOverlayAtom)
+  const setActiveView = useSetAtom(activeViewAtom)
+  const setActiveOverlay = useSetAtom(activeOnDemandOverlayAtom)
   const openInBigPanel = useSetAtom(openInBigPanelAtom)
   const isWorkspaceOpen = useAtomValue(agentSidePanelOpenAtomFamily(sessionId))
   const setWorkspaceOpen = useSetAtom(agentSidePanelOpenAtomFamily(sessionId))
@@ -83,7 +84,7 @@ function OnDemandIconNav({ sessionId }: { sessionId: string }): React.ReactEleme
   const activeWorkspaceTab = useAtomValue(agentDiffPanelTabAtom).get(sessionId)
   const restoreWorkspaceTab = workspaceTabIds?.find(tab => tab === activeWorkspaceTab) ?? workspaceTabIds?.[0]
   const workspaceActions = useRightWorkspaceActions(sessionId)
-  const handleAddMenuOpenChange = React.useCallback((open: boolean) => { if (open) closeOverlay() }, [closeOverlay])
+  const handleAddMenuOpenChange = React.useCallback((open: boolean) => { if (open) setActiveOverlay(null) }, [setActiveOverlay])
 
   const navRef = React.useRef<HTMLDivElement>(null)
   const filesBtnRef = React.useRef<HTMLButtonElement>(null)
@@ -254,6 +255,21 @@ function OnDemandIconNav({ sessionId }: { sessionId: string }): React.ReactEleme
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom">文件 ({filesShortcut})</TooltipContent>
+          </Tooltip>
+
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <button
+                data-icon-button="true"
+                type="button"
+                aria-label="白板"
+                className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                onClick={() => { setActiveOverlay(null); setActiveView('whiteboard') }}
+              >
+                <SquarePen className="size-4" />
+              </button>
+            </TooltipTrigger>
+            <TooltipContent side="bottom">白板</TooltipContent>
           </Tooltip>
 
           {/* 2. 改动图标按钮 (附带行级角标或文件数角标) */}

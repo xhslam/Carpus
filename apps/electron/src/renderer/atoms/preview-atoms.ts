@@ -17,6 +17,8 @@ export interface PreviewFile {
   gitRoot?: string
   /** true = 纯文件预览（不显示 diff 控件），false/undefined = diff 模式 */
   previewOnly?: boolean
+  /** 本轮差异的单文件工具 ID，快照不可用时回退到普通预览。 */
+  turnFileToolIds?: string[]
   /** true = 预览只读，不允许从预览面板写回临时/源文件 */
   readOnly?: boolean
   /** 候选基础目录（用于相对路径解析） */
@@ -37,6 +39,7 @@ export interface PreviewFile {
 
 /** 预览 Tab 的稳定 key：同一文件在不同预览/比较上下文可独立打开。 */
 export function getPreviewFileId(file: PreviewFile): string {
+  if (file.turnFileToolIds?.length) return [file.filePath, 'turn-diff', file.turnFileToolIds[0]].join('\u0000')
   return [file.filePath, file.previewOnly ? 'preview' : 'diff', file.gitRoot ?? '', file.baseRef ?? ''].join('\u0000')
 }
 

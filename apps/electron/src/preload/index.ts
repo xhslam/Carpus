@@ -1,4 +1,4 @@
-import type { TurnFileChangesRequest, TurnFileChangesResult } from '@carpus/shared'
+import type { TurnFileChangesRequest, TurnFileChangesResult, TurnFileDiff, TurnFileDiffRequest } from '@carpus/shared'
 import { DESIGN_WORKBENCH_IPC } from '@carpus/shared'
 import type { DesignWorkbenchAPI } from '@carpus/shared'
 import { DESIGN_IPC_CHANNELS } from '@carpus/shared'
@@ -259,6 +259,7 @@ export interface ElectronAPI extends DesignWorkbenchAPI {
   getUntrackedContent: (input: import('@carpus/shared').GetFileDiffInput) => Promise<string>
   /** 还原文件变更 */
   getTurnFileChanges: (input: TurnFileChangesRequest) => Promise<TurnFileChangesResult>
+  getTurnFileDiff: (input: TurnFileDiffRequest) => Promise<TurnFileDiff | null>
   undoTurnFileChanges: (input: TurnFileChangesRequest) => Promise<TurnFileChangesResult>
   revertFile: (input: import('@carpus/shared').RevertFileInput) => Promise<void>
   /** 获取文件新旧版本内容 */
@@ -1407,6 +1408,7 @@ const electronAPI: ElectronAPI = {
   },
 
   getTurnFileChanges: (input) => ipcRenderer.invoke(IPC_CHANNELS.TURN_FILE_CHANGES, input),
+  getTurnFileDiff: (input) => ipcRenderer.invoke(IPC_CHANNELS.GET_TURN_FILE_DIFF, input),
   undoTurnFileChanges: (input) => ipcRenderer.invoke(IPC_CHANNELS.UNDO_TURN_FILE_CHANGES, input),
   revertFile: (input: import('@carpus/shared').RevertFileInput) => {
     return ipcRenderer.invoke(IPC_CHANNELS.REVERT_FILE, input)

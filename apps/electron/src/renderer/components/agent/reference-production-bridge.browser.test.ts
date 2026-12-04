@@ -46,8 +46,18 @@ test('Given 完整生产桥与隔离HOME When UI附加、轮询、发送和重�
         return target;
       })();
     `, {
-      preloadSource: await readFile(join(directory, 'preload.cjs'), 'utf8'),
-      mainProcessSetup: `const fixture=require(${JSON.stringify(join(directory, 'services.cjs'))});`,
+      preloadSource: (await readFile(join(directory, 'preload.cjs'), 'utf8')) + `
+        require('electron').contextBridge.exposeInMainWorld('bridgeClick', position =>
+          require('electron').ipcRenderer.invoke('bridge-native-click', position));`,
+      mainProcessSetup: `
+        const fixture=require(${JSON.stringify(join(directory, 'services.cjs'))});
+        require('electron').ipcMain.handle('bridge-native-click', async (event, position) => {
+          event.sender.sendInputEvent({type:'mouseMove',...position});
+          await new Promise(resolve=>setTimeout(resolve,30));
+          event.sender.sendInputEvent({type:'mouseDown',...position,button:'left',clickCount:1});
+          await new Promise(resolve=>setTimeout(resolve,60));
+          event.sender.sendInputEvent({type:'mouseUp',...position,button:'left',clickCount:1});
+        });`,
       mainProcessReady: `await fixture.initialize(${JSON.stringify(`http://127.0.0.1:${server.port}/v1`)},${JSON.stringify(project)});`,
       mainWindowSetup: 'fixture.bindMainWindow(window);',
       environment: { HOME: home, CARPUS_DEV: '1', CARPUS_AGENT_RUNTIME: '', NO_PROXY: 'localhost,127.0.0.1' },
@@ -58,10 +68,16 @@ test('Given 完整生产桥与隔离HOME When UI附加、轮询、发送和重�
       const wait=async(fn)=>{const until=Date.now()+30000;while(Date.now()<until){if(await fn())return;await new Promise(r=>setTimeout(r,50))}throw new Error('真实桥条件未满足: '+document.body.innerText.slice(-1000))};
       const isolated=typeof require==='undefined'&&typeof process==='undefined'&&!!api;
       await wait(()=>document.querySelector('.tiptap')?.editor);
-      const button=document.querySelector('[aria-label="添加附件或引用对话"]');
-      button.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,button:0,pointerType:'mouse',ctrlKey:false}));
-      await wait(()=>[...document.querySelectorAll('[role="menuitem"]')].find(e=>e.textContent.includes('引用对话')));
-      [...document.querySelectorAll('[role="menuitem"]')].find(e=>e.textContent.includes('引用对话')).click();
+      const nativeClick=async element=>{
+        const box=element.getBoundingClientRect();
+        const x=Math.round(box.x+box.width/2), y=Math.round(box.y+box.height/2);
+        await wait(()=>element.contains(document.elementFromPoint(x,y)));
+        await window.bridgeClick({x,y});
+      };
+      await nativeClick(document.querySelector('[aria-label="添加附件或引用对话"]'));
+      const referenceItem=()=>[...document.querySelectorAll('[role="menuitem"]')].find(e=>e.textContent.includes('引用对话'));
+      await wait(referenceItem);
+      await nativeClick(referenceItem());
       await wait(()=>document.querySelector('[data-reference-project]'));
       document.querySelector('[data-reference-project]').click();
       await wait(()=>[...document.querySelectorAll('[role="option"]')].find(e=>e.textContent.includes('桥接源资料7391')));

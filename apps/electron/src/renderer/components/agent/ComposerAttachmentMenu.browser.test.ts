@@ -53,7 +53,7 @@ afterAll(async () => { await renderer?.dispose() })
 
 const openMenu = `
   const trigger=document.querySelector('[aria-label="添加附件或引用对话"]');
-  trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse',button:0,ctrlKey:false}));
+  trigger.click();
   await window.until(()=>document.querySelector('[role="menuitem"]'));
 `
 
@@ -73,7 +73,7 @@ describe('Given 输入框下方的真实附件菜单', () => {
       const item=document.querySelector('[role="menuitem"]');item.focus();item.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
       await window.until(()=>window.calls.length===1&&!document.querySelector('[role="menu"]'));
       const empty=document.querySelector('#files').textContent==='';
-      ${openMenu.replace('const trigger=', 'const triggerAgain=') .replace('trigger.dispatchEvent','triggerAgain.dispatchEvent')}
+      ${openMenu.replace('const trigger=', 'const triggerAgain=') .replace('trigger.click()', 'triggerAgain.click()')}
       window.cancel=false;document.querySelector('[role="menuitem"]').click();
       await window.until(()=>window.calls.length===2&&document.querySelector('#files').textContent.includes('测试附件.txt'));
       return {empty,calls:window.calls.length,allUnblocked:window.calls.every(c=>c.menuGone&&c.unblocked)};
@@ -86,7 +86,7 @@ describe('Given 输入框下方的真实附件菜单', () => {
       window.reject=true;document.querySelector('[role="menuitem"]').click();
       await window.until(()=>document.querySelector('#error').textContent==='测试选择器异常');
       window.reject=false;
-      ${openMenu.replace('const trigger=', 'const triggerAgain=').replace('trigger.dispatchEvent','triggerAgain.dispatchEvent')}
+      ${openMenu.replace('const trigger=', 'const triggerAgain=').replace('trigger.click()', 'triggerAgain.click()')}
       document.querySelector('[role="menuitem"]').click();
       await window.until(()=>document.querySelector('#files').textContent.includes('测试附件.txt'));
       return {calls:window.calls.length,files:document.querySelector('#files').textContent};
@@ -109,12 +109,37 @@ describe('Given 输入框下方的真实附件菜单', () => {
     expect(result).toEqual({ calls: [{ menuGone: true, unblocked: true }], files: '测试附件.txt' })
   }, 30_000)
 
+  test('When 窄窗口里真实点击更多菜单内的加号 Then 附件菜单位于上层且菜单项可点击', async () => {
+    const result = await renderer.run(`
+      const click = async node => {
+        const box = node.getBoundingClientRect();
+        await window.composerNativeInput({x:Math.round(box.x+box.width/2),y:Math.round(box.y+box.height/2)});
+      };
+      await window.until(()=>document.querySelector('.carpus-composer-footer'));
+      document.querySelector('.carpus-composer-footer').style.width='100px';
+      await window.until(()=>document.querySelector('[aria-label="更多工具"]'));
+      await click(document.querySelector('[aria-label="更多工具"]'));
+      await window.until(()=>document.querySelector('[aria-label="添加附件或引用对话"]'));
+      await window.wait(200);
+      await click(document.querySelector('[aria-label="添加附件或引用对话"]'));
+      await window.until(()=>document.querySelector('[role="menuitem"]'));
+      await window.wait(200);
+      const item=document.querySelector('[role="menuitem"]'),box=item.getBoundingClientRect();
+      const exposed=item.contains(document.elementFromPoint(box.x+box.width/2,box.y+box.height/2));
+      if(!exposed)return {exposed,calls:window.calls};
+      await click(item);
+      await window.until(()=>window.calls.length===1&&document.querySelector('#files').textContent.includes('测试附件.txt'));
+      return {exposed,calls:window.calls};
+    `)
+    expect(result).toEqual({ exposed: true, calls: [{ menuGone: true, unblocked: true }] })
+  }, 30_000)
+
   test('When Escape 关闭菜单 Then 不打开选择器；引用对话也在菜单关闭后执行', async () => {
     const result = await renderer.run(`${openMenu}
       document.querySelector('[role="menuitem"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
       await window.until(()=>!document.querySelector('[role="menu"]'));
       const cancelled=window.calls.length===0;
-      ${openMenu.replace('const trigger=', 'const triggerAgain=') .replace('trigger.dispatchEvent','triggerAgain.dispatchEvent')}
+      ${openMenu.replace('const trigger=', 'const triggerAgain=') .replace('trigger.click()', 'triggerAgain.click()')}
       document.querySelectorAll('[role="menuitem"]')[1].click();
       await window.until(()=>document.querySelector('#references').textContent==='1');
       return {cancelled,menuGone:!document.querySelector('[role="menu"]'),calls:window.calls.length};
@@ -134,7 +159,24 @@ describe('Given 输入框下方的真实附件菜单', () => {
     expect(result).toEqual({ calls: [{ menuGone: true, unblocked: true }], files: '测试附件.txt' })
   }, 30_000)
 
-  // 覆盖不同按压时长：开合判定不得依赖 pointerdown 与 click 之间的时间窗口。
+  test('When 一次按压未产生 click 随后取消 Then 后续无障碍点击仍可打开菜单', async () => {
+    const result = await renderer.run(`
+      await window.until(()=>document.querySelector('[aria-label="添加附件或引用对话"]'));
+      const trigger=document.querySelector('[aria-label="添加附件或引用对话"]');
+      trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerType:'mouse',button:0}));
+      await window.wait(100);
+      if (document.querySelector('[role="menu"]')) {
+        document.querySelector('[role="menu"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+        await window.until(()=>!document.querySelector('[role="menu"]'));
+      }
+      trigger.click();
+      await window.wait(400);
+      return trigger.getAttribute('aria-expanded');
+    `)
+    expect(result).toBe('true')
+  }, 30_000)
+
+  // 覆盖不同按压时长；只在完整的点击后开合菜单。
   for (const holdMs of [60, 240, 600]) {
     test(`When 用真实鼠标按住 ${holdMs}ms 再点击 Then 菜单保持打开且能选择文件`, async () => {
       const result = await renderer.run(`
@@ -171,8 +213,7 @@ describe('Given 输入框下方的真实附件菜单', () => {
     expect(result).toEqual(['true', 'false', 'true', 'false'])
   }, 30_000)
 
-  // 辅助技术/自动化先发 pointerdown 再发 detail=0 的 click；旧的 200ms 标记过期后会补发
-  // pointerdown，把刚打开的菜单又关掉，表现为「+ 号点了没反应」。
+  // 辅助技术可能先发 pointerdown 再发 detail=0 的 click；按压本身不打开菜单。
   for (const gapMs of [0, 150, 500]) {
     test(`When pointerdown 与合成 click 相隔 ${gapMs}ms Then 菜单仍然打开且只开一次选择器`, async () => {
       const result = await renderer.run(`
@@ -181,6 +222,7 @@ describe('Given 输入框下方的真实附件菜单', () => {
         const before=window.calls.length;
         trigger.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,cancelable:true,pointerType:'mouse',button:0,ctrlKey:false}));
         await window.wait(${gapMs});
+        if (trigger.getAttribute('aria-expanded') !== 'false') throw new Error('按压时提前打开了菜单');
         trigger.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,detail:0}));
         await window.wait(400);
         const opened=trigger.getAttribute('aria-expanded')==='true'&&!!document.querySelector('[role="menuitem"]');
