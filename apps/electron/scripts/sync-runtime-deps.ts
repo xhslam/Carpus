@@ -52,6 +52,7 @@ export const EXTERNAL_RUNTIME_PACKAGES: readonly string[] = [
   'sharp',
   // 独立 Terminal utility process 通过 require 加载其 native PTY binding。
   'node-pty',
+  ...(process.platform === 'win32' ? ['velopack'] : []),
 ]
 
 const appDir = resolve(import.meta.dir, '..')

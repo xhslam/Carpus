@@ -17,6 +17,7 @@ import { isNewerVersion } from './version'
 import { resolveUpdateConfigPath } from './update-config'
 import { createUpdateCacheCleanup, getDefaultUpdaterBaseCacheDirectory, resolveManagedPendingFile, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
 import { createUpdateInstallCoordinator } from './update-install-coordinator'
+import { createInstalledWindowsUpdater } from './windows-updater'
 
 /** 当前更新状态 */
 let currentStatus: UpdateStatus = { status: 'idle' }
@@ -41,6 +42,7 @@ let activeDownloadVersion: string | null = null
 
 let manualInstallReason: string | undefined
 let downloadedUpdateFile: string | null = null
+let windowsUpdater: ReturnType<typeof createInstalledWindowsUpdater> | undefined
 
 /** 由 Agent 服务注入，覆盖所有窗口/后台 Agent 的运行状态。 */
 let hasActiveAgents = (): boolean => false
@@ -74,19 +76,25 @@ function setStatus(status: UpdateStatus): void {
   if (status.status !== 'downloaded') {
     idleInstallScheduler.cancel()
   }
-  win?.webContents?.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
+  if (win && !win.isDestroyed()) win.webContents.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
 }
 
 const updateInstallCoordinator = createUpdateInstallCoordinator({
   prepare: () => prepareForInstall(),
   install: () => {
-    // 退出清理已经完成，移除窗口隐藏到托盘的监听器后即可安全启动安装器。
+    if (process.platform === 'win32') {
+      if (!windowsUpdater) throw new Error('当前 Windows 安装不支持应用内更新')
+      windowsUpdater.apply()
+    }
+    // 退出清理已经完成，移除窗口隐藏到托盘的监听器后即可安全退出。
     for (const w of BrowserWindow.getAllWindows()) {
       w.removeAllListeners('close')
     }
-    autoUpdater.quitAndInstall(true, true)
+    if (process.platform === 'win32') app.quit()
+    else autoUpdater.quitAndInstall(true, true)
   },
   onError: error => {
+    windowsUpdater?.reset()
     console.error('[更新] 安装前退出清理或安装器启动失败:', error)
     const reason = error instanceof Error ? error.message : String(error)
     // 清理失败后状态离开 downloaded，安装按钮会暂时不可用；需重新检查才能回到可安装状态。
@@ -150,6 +158,17 @@ export function getUpdateStatus(): UpdateStatus {
 
 /** 手动触发检查更新 */
 export async function checkForUpdates(): Promise<void> {
+  if (process.platform === 'win32') {
+    if (!app.isPackaged || isUpdateInstallPreparing() || isUpdateInstallReady()) return
+    try {
+      windowsUpdater ??= createInstalledWindowsUpdater(app.getVersion(), setStatus)
+      await windowsUpdater.check()
+    } catch (error) {
+      console.warn('[更新-Velopack] 初始化失败:', error)
+      setStatus({ status: 'error', error: '无法初始化 Windows 更新器，请通过 GitHub 发行页面下载安装包。' })
+    }
+    return
+  }
   // 下载未完成时不能启动第二次下载；已下载版本仍需检查，以便追赶随后发布的新版。
   if (currentStatus.status === 'downloading') {
     console.log('[更新] 跳过检查：正在下载更新')
@@ -275,6 +294,10 @@ export function cleanupUpdater(): void {
  */
 export function initAutoUpdater(mainWindow: BrowserWindow): void {
   configureUpdater(mainWindow)
+  if (process.platform === 'win32') {
+    startUpdateChecks(mainWindow)
+    return
+  }
   if (process.platform === 'darwin') {
     const result = spawnSync('/usr/bin/codesign', ['--display', '--verbose=2', resolve(dirname(process.execPath), '../..')], { encoding: 'utf8', timeout: 5_000 })
     manualInstallReason = getMacManualInstallReason(process.platform, `${result.stdout ?? ''}\n${result.stderr ?? ''}`, result.status)
@@ -430,8 +453,12 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
     })
   })
 
+  startUpdateChecks(mainWindow, cancelAppliedUpdateCacheCleanup)
+}
+
+function startUpdateChecks(mainWindow: BrowserWindow, onClose?: () => void): void {
   // 启动后延迟 10 秒首次检查
-  setTimeout(() => {
+  const firstCheck = setTimeout(() => {
     console.log('[更新] 首次自动检查更新')
     void checkForUpdates()
   }, 10_000)
@@ -444,7 +471,8 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
 
   // 窗口关闭时清理定时器
   mainWindow.on('closed', () => {
-    cancelAppliedUpdateCacheCleanup()
+    clearTimeout(firstCheck)
+    onClose?.()
     if (checkInterval) {
       clearInterval(checkInterval)
       checkInterval = null

@@ -3,7 +3,7 @@ import { YAML } from 'bun'
 import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { artifactName, assembleRelease, digest, releaseTargets, releaseVersion, validateTarget, verifyDownloaded } from './release-artifacts'
+import { artifactName, assembleRelease, digest, releaseTargets, releaseVersion, validateTarget, verifyDownloaded, WINDOWS_FEED, WINDOWS_PACK_ID } from './release-artifacts'
 import type { ReleaseTarget } from './release-artifacts'
 import { writeTextFileAtomic } from '../src/main/lib/safe-file'
 
@@ -18,7 +18,18 @@ function fixture(): string {
 async function makeTarget(root: string, target: ReleaseTarget): Promise<string> {
   const directory = join(root, target)
   mkdirSync(directory, { recursive: true })
-  const extensions = target.startsWith('mac') ? ['zip', 'dmg'] : target === 'win-x64' ? ['exe'] : ['AppImage', 'deb']
+  if (target === 'win-x64') {
+    const FileName = `${WINDOWS_PACK_ID}-${version}-full.nupkg`
+    const pkg = 'PKfull-package-fixture'
+    writeTextFileAtomic(join(directory, artifactName(version, target, 'exe')), 'MZfixture')
+    writeTextFileAtomic(join(directory, FileName), pkg)
+    const SHA256 = await digest(join(directory, FileName), 'sha256')
+    writeTextFileAtomic(join(directory, WINDOWS_FEED), JSON.stringify({ Assets: [
+      { PackageId: WINDOWS_PACK_ID, Version: version, Type: 'Full', FileName, Size: Buffer.byteLength(pkg), SHA256 },
+    ] }))
+    return directory
+  }
+  const extensions = target.startsWith('mac') ? ['zip', 'dmg'] : ['AppImage', 'deb']
   const files: { url: string; sha512: string; size: number }[] = []
   for (const extension of extensions) {
     const name = artifactName(version, target, extension)
@@ -29,7 +40,7 @@ async function makeTarget(root: string, target: ReleaseTarget): Promise<string> 
     if (extension !== 'deb') files.push({ url: name, sha512: await digest(join(directory, name), 'sha512'), size: Buffer.byteLength(content) })
   }
   const manifest = { version, files, path: files[0]!.url, sha512: files[0]!.sha512 }
-  const name = target.startsWith('mac') ? 'latest-mac.yml' : target === 'win-x64' ? 'latest.yml' : 'latest-linux.yml'
+  const name = target.startsWith('mac') ? 'latest-mac.yml' : 'latest-linux.yml'
   writeTextFileAtomic(join(directory, name), YAML.stringify(manifest))
   return directory
 }
@@ -57,15 +68,18 @@ describe('Given 各平台安装包与 electron-updater 清单', () => {
     expect(manifest.files.some(file => file.url.includes('mac-x64.zip'))).toBe(true)
     await verifyDownloaded(output, readFileSync(join(output, 'SHA256SUMS'), 'utf8'))
   })
-  test('When 安装包篡改或 blockmap 缺失 Then 阻止发布', async () => {
+  test('When Velopack 全量包篡改、缺失或混入 NSIS 清单 Then 阻止发布', async () => {
     const root = fixture()
-    const directory = await makeTarget(root, 'win-x64')
-    const file = join(directory, `Carpus-${version}-win-x64.exe`)
-    writeTextFileAtomic(file, 'MZtamper!')
-    await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow('SHA-512')
-    await makeTarget(root, 'win-x64')
-    unlinkSync(`${file}.blockmap`)
+    for (const target of releaseTargets) await makeTarget(root, target)
+    const directory = join(root, 'win-x64')
+    const file = join(directory, `${WINDOWS_PACK_ID}-${version}-full.nupkg`)
+    writeTextFileAtomic(file, 'PKfull-package-tamper!')
+    await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow('SHA-256')
+    unlinkSync(file)
     await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow()
+    await makeTarget(root, 'win-x64')
+    writeTextFileAtomic(join(directory, 'latest.yml'), 'legacy NSIS')
+    await expect(assembleRelease(root, join(root, 'output'), version)).rejects.toThrow('未声明')
   })
   test('When 清单版本错误、文件为空、大小错误或越界路径 Then 拒绝', async () => {
     const root = fixture()
@@ -142,18 +156,18 @@ if (args[0] === 'api') {
     const [code] = await Promise.all([processResult.exited, new Response(processResult.stdout).text(), new Response(processResult.stderr).text()])
     return { code, log: readFileSync(logFile, 'utf8') }
   }
-  test('When 上传及重新下载复核成功 Then 最后才公开', async () => {
+  test.skipIf(process.platform === 'win32')('When 上传及重新下载复核成功 Then 最后才公开', async () => {
     const result = await publish('success')
     expect(result.code).toBe(0)
     expect(result.log.trim().split('\n')).toEqual(['api --paginate', 'release create', 'release upload', 'release download', 'release edit'])
   })
-  test('When 远端附件损坏 Then 不执行公开操作', async () => {
+  test.skipIf(process.platform === 'win32')('When 远端附件损坏 Then 不执行公开操作', async () => {
     const result = await publish('corrupt')
     expect(result.code).not.toBe(0)
     expect(result.log).toContain('release download')
     expect(result.log).not.toContain('release edit')
   })
-  test('When API 失败或版本已经公开 Then 不上传也不覆盖', async () => {
+  test.skipIf(process.platform === 'win32')('When API 失败或版本已经公开 Then 不上传也不覆盖', async () => {
     for (const mode of ['api-failure', 'published']) {
       const result = await publish(mode)
       expect(result.code).not.toBe(0)

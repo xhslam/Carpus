@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DESIGN_BUNDLE_REVISION } from '../../../packages/shared/src/types/design'
+import { DESIGN_BUNDLE_DIR_NAME, DESIGN_BUNDLE_REVISION } from '../../../packages/shared/src/types/design'
 import { GITHUB_RELEASE_REPO } from '../src/main/lib/github-release-client'
 import { digest } from './release-artifacts'
 
@@ -36,6 +36,15 @@ describe('Given 标签发布工作流', () => {
     expect(workflow.permissions.contents).toBe('read')
     expect(workflow.jobs.publish!.permissions!.contents).toBe('write')
   })
+  test('When 打包 Windows Then 只发布 Velopack 安装包、更新包和清单', () => {
+    const steps = workflow.jobs.build!.steps
+    const pack = steps.find(step => step.run === 'bun run pack:win')
+    expect(pack?.if).toBe("runner.os == 'Windows'")
+    expect(steps.find(step => step.run?.startsWith('bunx --no-install electron-builder'))?.if).toBe("runner.os != 'Windows'")
+    const paths = steps.find(step => step.uses?.startsWith('actions/upload-artifact'))?.with?.path
+    expect(paths).toContain('out/releases.win.json')
+    expect(paths).toContain('out/*.nupkg')
+  })
   test('When 上游设计资源准备失败 Then 构建前恢复已发布的固定快照', () => {
     const steps = workflow.jobs.build!.steps
     const prepare = steps.findIndex(step => step.run === 'bun run prepare:design')
@@ -56,6 +65,7 @@ describe('Given 标签发布工作流', () => {
         symlinkSync(fileURLToPath(new URL(`../../../${relative}`, import.meta.url)), join(root, relative))
       }
       const zip = join(root, 'fixture.zip')
+      // 归档来自 v0.19.318，目录名仍是完整 revision；恢复后必须落到现行短目录名。
       const archivedMarker = `Carpus.app/Contents/Resources/design-bundle/${DESIGN_BUNDLE_REVISION}/.carpus-design-revision`
       mkdirSync(dirname(join(root, archivedMarker)), { recursive: true })
       const bin = join(root, 'bin')
@@ -67,7 +77,7 @@ cp "$TEST_DESIGN_ARCHIVE" "$9"
 `, { mode: 0o755 })
       const source = readFileSync(new URL('./restore-release-design-bundle.sh', import.meta.url), 'utf8')
       const script = join(scripts, 'restore-release-design-bundle.sh')
-      const restored = join(root, 'apps/electron/resources/design-bundle', DESIGN_BUNDLE_REVISION)
+      const restored = join(root, 'apps/electron/resources/design-bundle', DESIGN_BUNDLE_DIR_NAME)
       for (const mode of ['digest-mismatch', 'marker-mismatch', 'valid']) {
         writeFileSync(join(root, archivedMarker), mode === 'marker-mismatch' ? 'wrong-revision\n' : `${DESIGN_BUNDLE_REVISION}\n`)
         rmSync(zip, { force: true })
@@ -86,6 +96,7 @@ cp "$TEST_DESIGN_ARCHIVE" "$9"
           expect(result.stderr.toString()).toBe('')
           expect(result.exitCode).toBe(0)
           expect(readFileSync(join(restored, '.carpus-design-revision'), 'utf8').trim()).toBe(DESIGN_BUNDLE_REVISION)
+          expect(existsSync(join(dirname(restored), DESIGN_BUNDLE_REVISION))).toBe(false)
         }
       }
     } finally { rmSync(root, { recursive: true, force: true }) }

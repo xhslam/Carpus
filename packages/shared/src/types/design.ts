@@ -12,6 +12,15 @@ export const DESIGN_SOURCE_REVISION = '7db9784ac4f4974d78ab166c7db1c706c0481c3d'
 export const WHITEBOARD_SOURCE_REVISION = 'e8793e7420d8e8da89cded75a7f2d59132916a52'
 export const DESIGN_BUNDLE_REVISION = `${DESIGN_SOURCE_REVISION}-whiteboard-${WHITEBOARD_SOURCE_REVISION}`
 
+/**
+ * 运行包的目录名只取两端 revision 的前 12 位；完整 revision 仍写入 `.carpus-design-revision` 标记。
+ *
+ * 不能直接用完整 revision 当目录名：Windows 应用内更新时 NSIS 旧卸载器会把安装目录逐文件改名到
+ * `%TEMP%\nsXXXX.tmp\old-install\<相对路径>`，目标路径一旦超过 MAX_PATH(260) 就以退出码 2 中止，
+ * 更新永远装不上。该目录下最深的相对路径为 113 字符，加上改名目标前缀后目录名必须远短于完整值。
+ */
+export const DESIGN_BUNDLE_DIR_NAME = `${DESIGN_SOURCE_REVISION.slice(0, 12)}-whiteboard-${WHITEBOARD_SOURCE_REVISION.slice(0, 12)}`
+
 export interface DesignIntegrationStatus {
   workspaceId: string
   installed: boolean

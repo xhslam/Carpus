@@ -3,7 +3,7 @@ import { build } from 'esbuild'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DESIGN_BUNDLE_REVISION } from '@carpus/shared'
+import { DESIGN_BUNDLE_DIR_NAME } from '@carpus/shared'
 import { createElectronRendererHarness } from '../../../test-utils/electron-renderer'
 import type { ElectronRendererHarness } from '../../../test-utils/electron-renderer'
 
@@ -17,7 +17,7 @@ beforeAll(async () => {
     outfile: module, bundle: true, platform: 'node', format: 'cjs', external: ['electron'],
     plugins: [{ name: 'isolated-design-settings', setup(builder) { builder.onLoad({ filter: /[/\\]settings-service\.ts$/ }, () => ({ contents: 'export const getSettings = () => ({browserRiskDisclaimerVersion:999})', loader: 'ts' })) } }],
   })
-  const share = resolve(import.meta.dir, '../../../../resources/design-bundle', DESIGN_BUNDLE_REVISION, 'skills/claude-design/scripts/editor/share-ui.js')
+  const share = resolve(import.meta.dir, '../../../../resources/design-bundle', DESIGN_BUNDLE_DIR_NAME, 'skills/claude-design/scripts/editor/share-ui.js')
   renderer = await createElectronRendererHarness('window.downloadTests={};', {
     preloadSource: `const{contextBridge,ipcRenderer}=require('electron');contextBridge.exposeInMainWorld('designDownloads',{run:kind=>ipcRenderer.invoke('download:run',kind)});`,
     mainProcessSetup: `

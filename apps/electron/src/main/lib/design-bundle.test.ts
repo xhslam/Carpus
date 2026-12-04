@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { DESIGN_BUNDLE_REVISION, DESIGN_SOURCE_REVISION } from '@carpus/shared'
+import { DESIGN_BUNDLE_DIR_NAME, DESIGN_BUNDLE_REVISION, DESIGN_SOURCE_REVISION } from '@carpus/shared'
 import { createDesignBundleService } from './design-bundle'
 import { prepareDesignBundle } from '../../../scripts/prepare-design-bundle'
 import type { DesignBundleDependencies, DesignCommandResult, DesignExecutionOptions } from './design-bundle'
@@ -40,6 +40,15 @@ beforeEach(async () => {
 afterEach(async () => { await rm(directory, { recursive: true, force: true }) })
 
 describe('内置 design 运行包', () => {
+  test('Given 运行包位于安装目录内 When 决定目录名 Then 目录内路径远短于 MAX_PATH 且完整 revision 只进标记', async () => {
+    // 实测目录内最深相对路径为 88 字符。Windows 应用内更新时 NSIS 旧卸载器把安装目录逐文件改名到
+    // %TEMP%\nsXXXX.tmp\old-install\<相对路径>，这里按很长的用户目录把前缀估为 86 字符，合计必须小于 260。
+    const relative = `resources\\design-bundle\\${DESIGN_BUNDLE_DIR_NAME}\\skills\\claude-motion\\scripts\\editor\\artifact-type\\anthropicons-fizzy-lake-DtzHkSJH.woff2`
+    expect(relative.length).toBeLessThanOrEqual(260 - 86)
+    const app = join(directory, 'marker-app')
+    const { bundlePath } = await prepareDesignBundle(app, { runtimePath: '/mock/node', execute: async () => probeOutput, fetchSource: async () => source })
+    expect(await readFile(join(bundlePath!, '.carpus-design-revision'), 'utf8')).toBe(`${DESIGN_BUNDLE_REVISION}\n`)
+  })
   test('Given 全新构建目录 When 准备资源两次 Then 仅构建期获取一次且可离线直接使用', async () => {
     let fetched = 0
     const app = join(directory, 'app')
@@ -47,7 +56,7 @@ describe('内置 design 运行包', () => {
     const first = await prepareDesignBundle(app, dependencies)
     const second = await prepareDesignBundle(app, dependencies)
     expect(fetched).toBe(1)
-    expect(first.bundlePath).toBe(join(app, 'resources/design-bundle', DESIGN_BUNDLE_REVISION))
+    expect(first.bundlePath).toBe(join(app, 'resources/design-bundle', DESIGN_BUNDLE_DIR_NAME))
     expect(second).toEqual(first)
     const offline = service({ bundledRoot: first.bundlePath, fetchSource: async () => { throw new Error('不应联网') } })
     expect((await offline.getDesignBundleStatus()).installed).toBe(true)
@@ -96,7 +105,7 @@ describe('完整 design 运行包安装', () => {
     expect((await readdir(join(status.bundlePath!, 'skills'))).sort()).toEqual([...skills].sort())
     expect(await readFile(join(status.bundlePath!, 'NOTICE.md'), 'utf8')).toBe('original mixed license notice')
     expect(await readFile(join(userSkill, 'SKILL.md'), 'utf8')).toBe('user content')
-    expect(await readdir(root)).toEqual([DESIGN_BUNDLE_REVISION])
+    expect(await readdir(root)).toEqual([DESIGN_BUNDLE_DIR_NAME])
     for (const [kind, name] of [['canvas', 'claude-design'], ['slides', 'claude-slides'], ['system', 'claude-design-system'], ['dashboard', 'claude-dashboard'], ['motion', 'claude-motion'], ['whiteboard', 'claude-whiteboard']] as const) {
       expect(await bundle.getDesignBundleSkillPath(kind)).toBe(join(status.bundlePath!, 'skills', name))
     }
@@ -106,7 +115,7 @@ describe('完整 design 运行包安装', () => {
     await mkdir(previous, { recursive: true })
     await writeFile(join(previous, 'keep'), '旧运行包')
     const status = await service().installDesignBundle(true)
-    expect(status.bundlePath).toBe(join(root, DESIGN_BUNDLE_REVISION))
+    expect(status.bundlePath).toBe(join(root, DESIGN_BUNDLE_DIR_NAME))
     expect(await readFile(join(previous, 'keep'), 'utf8')).toBe('旧运行包')
   })
   test('Given 缺少白板编辑器 When 安装 Then 不发布半个组合运行包', async () => {
@@ -131,7 +140,9 @@ describe('完整 design 运行包安装', () => {
     expect((await lstat(join(root, `.${DESIGN_BUNDLE_REVISION}.lock`))).isDirectory()).toBe(true)
   })
   test('Given 源码存在 symlink When 安装 Then 拒绝并清理暂存和锁', async () => {
-    await symlink(join(directory, 'outside'), join(source, 'skills', 'claude-design', 'evil'))
+    const outside = join(directory, 'outside')
+    await mkdir(outside)
+    await symlink(outside, join(source, 'skills', 'claude-design', 'evil'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(service().installDesignBundle(true)).rejects.toThrow('符号链接')
     expect(await readdir(root)).toEqual([])
   })
@@ -139,7 +150,7 @@ describe('完整 design 运行包安装', () => {
     const real = join(directory, 'real-skills')
     const { rename } = await import('node:fs/promises')
     await rename(join(source, 'skills'), real)
-    await symlink(real, join(source, 'skills'))
+    await symlink(real, join(source, 'skills'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(service().installDesignBundle(true)).rejects.toThrow('符号链接')
     expect(await readdir(root)).toEqual([])
   })
@@ -156,12 +167,12 @@ describe('完整 design 运行包安装', () => {
     expect(await readdir(root)).toEqual([])
   })
   test('Given 同 revision 缓存损坏 When 安装 Then 不覆盖原内容', async () => {
-    await mkdir(join(root, DESIGN_BUNDLE_REVISION), { recursive: true })
-    await writeFile(join(root, DESIGN_BUNDLE_REVISION, 'keep'), 'keep')
+    await mkdir(join(root, DESIGN_BUNDLE_DIR_NAME), { recursive: true })
+    await writeFile(join(root, DESIGN_BUNDLE_DIR_NAME, 'keep'), 'keep')
     const bundle = service()
     expect((await bundle.getDesignBundleStatus()).installed).toBe(false)
     await expect(bundle.installDesignBundle(true)).rejects.toThrow('不会覆盖')
-    expect(await readFile(join(root, DESIGN_BUNDLE_REVISION, 'keep'), 'utf8')).toBe('keep')
+    expect(await readFile(join(root, DESIGN_BUNDLE_DIR_NAME, 'keep'), 'utf8')).toBe('keep')
   })
   test('Given 下载失败 When 安装 Then 释放锁与暂存，允许下一次重试', async () => {
     let first = true
@@ -232,7 +243,7 @@ describe('固定 Node 的无 shell 命令桥', () => {
       await bundle.runDesignArtifactCommand('whiteboard', args)
     }
     expect(calls).toHaveLength(3)
-    expect(calls.every((args) => args[0]!.includes('claude-whiteboard/scripts/artifact.mjs'))).toBe(true)
+    expect(calls.every((args) => args[0]!.includes(join('claude-whiteboard', 'scripts', 'artifact.mjs')))).toBe(true)
     for (const args of [['share', '/tmp/board'], ['open', '/tmp/board', '--lan']]) {
       await expect(bundle.runDesignArtifactCommand('whiteboard', args)).rejects.toThrow('不允许')
     }

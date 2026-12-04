@@ -3,7 +3,7 @@ import { promisify } from 'node:util'
 import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import type { DesignArtifactKind } from '@carpus/shared'
-import { DESIGN_BUNDLE_REVISION, DESIGN_SOURCE_REVISION, DESIGN_SOURCE_URL, WHITEBOARD_SOURCE_REVISION } from '@carpus/shared'
+import { DESIGN_BUNDLE_DIR_NAME, DESIGN_BUNDLE_REVISION, DESIGN_SOURCE_REVISION, DESIGN_SOURCE_URL, WHITEBOARD_SOURCE_REVISION } from '@carpus/shared'
 import { getConfigDir } from './config-paths'
 
 const execFileAsync = promisify(execFile)
@@ -180,7 +180,8 @@ function validateCommand(kind: DesignBundleKind, args: string[]): string | undef
 export function createDesignBundleService(deps: DesignBundleDependencies = {}) {
   const run = deps.execute ?? execute
   const root = () => deps.installRoot ?? join(getConfigDir(), 'cache', 'design-bundles')
-  const target = () => join(root(), DESIGN_BUNDLE_REVISION)
+  // 目录必须用短名：它位于安装目录内，Windows 应用内更新要求这里的相对路径远短于 MAX_PATH。
+  const target = () => join(root(), DESIGN_BUNDLE_DIR_NAME)
   let installing: Promise<DesignBundleStatus> | undefined
   let runtimeProbe: Promise<{ nodeVersion: string; supportsSqlite: boolean; executable?: string }> | undefined
   const probeRuntime = () => runtimeProbe ??= (async () => {
@@ -288,7 +289,7 @@ export function createDesignBundleService(deps: DesignBundleDependencies = {}) {
 
 function getBundledDesignRoot(): string {
   const { app } = require('electron') as { app: { isPackaged: boolean } }
-  return join(app.isPackaged ? process.resourcesPath : join(__dirname, 'resources'), 'design-bundle', DESIGN_BUNDLE_REVISION)
+  return join(app.isPackaged ? process.resourcesPath : join(__dirname, 'resources'), 'design-bundle', DESIGN_BUNDLE_DIR_NAME)
 }
 
 const defaultService = createDesignBundleService({ bundledRoot: getBundledDesignRoot })

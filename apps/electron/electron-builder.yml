@@ -32,6 +32,7 @@ asarUnpack:
   - "**/node_modules/@esbuild/**"
   - "node_modules/sharp/**"
   - "node_modules/@img/**"
+  - "node_modules/velopack/lib/native/**"
   # node-pty 的 platform-native .node 与 ConPTY helper 不能留在 asar 内。
   - "node_modules/node-pty/**"
 
@@ -159,17 +160,11 @@ win:
       filter:
         - "**/*"
   icon: resources/icon.ico
+  # electron-builder 仅生成应用目录，交由 vpk 制作安装包和更新包。
   target:
-    - target: nsis
+    - target: dir
       arch:
         - x64
-
-# NSIS 安装程序配置
-nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
-  createDesktopShortcut: true
-  createStartMenuShortcut: true
 
 # ============================================
 # Linux 配置（Ubuntu/Debian x86_64）

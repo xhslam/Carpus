@@ -13,6 +13,12 @@ process.stderr?.on?.('error', (err: NodeJS.ErrnoException) => {
   if (err.code === 'EPIPE' || err.code === 'EIO') return
 })
 
+// 安装/更新钩子可能直接结束进程，必须先于配置目录及单实例锁执行。
+if (process.platform === 'win32' && app.isPackaged) {
+  const { VelopackApp } = require('velopack') as typeof import('velopack')
+  VelopackApp.build().setAutoApplyOnStartup(false).run()
+}
+
 // 只读诊断不能创建配置目录或获取应用实例锁。
 if (!runComputerUseDiagnostics({ app, resourcesPath: process.resourcesPath, parentAccessibility: () => systemPreferences.isTrustedAccessibilityClient(false) })) {
   bootstrapCarpus()

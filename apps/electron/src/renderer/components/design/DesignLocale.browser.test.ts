@@ -3,7 +3,7 @@ import { build } from 'esbuild'
 import { mkdtemp, mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { DESIGN_BUNDLE_REVISION } from '@carpus/shared'
+import { DESIGN_BUNDLE_DIR_NAME } from '@carpus/shared'
 import type { DesignArtifactKind } from '@carpus/shared'
 import { createDesignArtifactService } from '../../../main/lib/design-artifacts'
 import { prepareDesignLocaleBundle } from '../../../main/lib/design-locale-bundle'
@@ -18,7 +18,7 @@ let directory: string
 let stop: () => Promise<void>
 beforeAll(async () => {
   directory = await mkdtemp(join(tmpdir(), 'carpus-design-locale-pages-'))
-  const bundle = resolve(import.meta.dir, '../../../../resources/design-bundle', DESIGN_BUNDLE_REVISION)
+  const bundle = resolve(import.meta.dir, '../../../../resources/design-bundle', DESIGN_BUNDLE_DIR_NAME)
   await prepareDesignLocaleBundle(bundle)
   const project = join(directory, 'project'), storage = join(directory, 'storage')
   await mkdir(project); await mkdir(storage)

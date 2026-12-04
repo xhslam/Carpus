@@ -29,7 +29,7 @@ const newerPublished = pages.flat().some(release => {
   return false
 })
 if (existing && !existing.draft) throw new Error('该版本已公开，拒绝覆盖正式 Release')
-if (!existing) gh(['release', 'create', tag, '--draft', '--verify-tag', '--title', `Carpus ${tag}`, '--notes', 'macOS 使用临时 ad-hoc 签名，未公证；自动更新安装尚未验证。'])
+if (!existing) gh(['release', 'create', tag, '--draft', '--verify-tag', '--title', `Carpus ${tag}`, '--notes', 'Windows 已切换到 Velopack。旧 NSIS 版无法读取新更新源：请完整退出 Carpus（包括托盘），然后手动运行本页的 `Carpus-*-win-x64.exe` 完成一次迁移。新安装器不会清理旧版或修改用户数据目录；旧版如需卸载，请勿选择删除应用数据。macOS 使用临时 ad-hoc 签名，未公证。'])
 gh(['release', 'upload', tag, ...readdirSync(source).map(name => join(source, name)), '--clobber'])
 const downloaded = mkdtempSync(join(tmpdir(), 'carpus-release-'))
 try {

@@ -30,12 +30,12 @@ jobs:
         run: |
           bun -e 'import { appendFileSync } from "node:fs"; import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; const tag = process.env.RELEASE_TAG || `v${pkg.version}`; releaseVersion(tag, pkg.version); if (process.env.GITHUB_REPOSITORY !== "xhslam/Carpus") throw new Error("发布仓库不匹配"); appendFileSync(process.env.GITHUB_OUTPUT!, `release_tag=${tag}\n`)'
       - name: 发布门禁回归
-        run: bun test apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts apps/electron/scripts/sign-mac-app.test.ts apps/electron/scripts/install-electron.test.ts apps/electron/scripts/fetch-with-retry.test.ts apps/electron/scripts/prepare-officecli.test.ts apps/electron/scripts/genui-vite-plugin.test.ts apps/electron/src/main/lib/github-release-client.test.ts apps/electron/src/main/lib/updater/mac-update-policy.test.ts
+        run: bun test apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts apps/electron/scripts/sign-mac-app.test.ts apps/electron/scripts/install-electron.test.ts apps/electron/scripts/fetch-with-retry.test.ts apps/electron/scripts/prepare-officecli.test.ts apps/electron/scripts/genui-vite-plugin.test.ts apps/electron/src/main/lib/github-release-client.test.ts apps/electron/src/main/lib/updater/mac-update-policy.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-install-coordinator.test.ts
       - run: bun run typecheck
       - name: 验证打包后的终端工作台 IPC
         run: bun test apps/electron/src/main/lib/terminal-workbench/terminal-workbench-ipc.test.ts
       - name: 校验发布脚本类型
-        run: bunx --no-install tsc --noEmit --target ESNext --module Preserve --moduleResolution bundler --types bun --skipLibCheck apps/electron/scripts/release-artifacts.ts apps/electron/scripts/publish-release.ts apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts
+        run: bunx --no-install tsc --noEmit --target ESNext --module Preserve --moduleResolution bundler --types bun --skipLibCheck apps/electron/scripts/release-artifacts.ts apps/electron/scripts/publish-release.ts apps/electron/scripts/pack-windows.ts apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts
 
   build:
     needs: check
@@ -119,8 +119,17 @@ jobs:
           bun run sync:runtime-deps
           bun run rebuild:node-pty
       - name: 打包（禁止各平台直接发布）
+        if: runner.os != 'Windows'
         working-directory: apps/electron
         run: bunx --no-install electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.x'
+      - name: 打包 Windows Velopack 安装器及更新包
+        if: runner.os == 'Windows'
+        working-directory: apps/electron
+        run: bun run pack:win
       - name: 校验安装包与更新清单
         run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out '${{ matrix.target }}' "$RELEASE_TAG"
       - name: 校验 macOS 临时签名和压缩包
@@ -129,9 +138,9 @@ jobs:
           codesign --verify --deep --strict 'apps/electron/out/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Carpus.app'
           unzip -t apps/electron/out/*.zip > /dev/null
           hdiutil verify apps/electron/out/*.dmg
-      - name: 校验 Windows 安装包归档
+      - name: 校验 Windows 全量更新包归档
         if: runner.os == 'Windows'
-        run: 7z t apps/electron/out/*.exe
+        run: 7z t apps/electron/out/*.nupkg
       - name: 保存已校验产物
         uses: actions/upload-artifact@v4
         with:
@@ -142,6 +151,8 @@ jobs:
             apps/electron/out/*.dmg
             apps/electron/out/*.zip
             apps/electron/out/*.exe
+            apps/electron/out/*.nupkg
+            apps/electron/out/releases.win.json
             apps/electron/out/*.AppImage
             apps/electron/out/*.deb
             apps/electron/out/*.blockmap

@@ -46,7 +46,7 @@ describe('Given 已登记设计作品的完整稿交付', () => {
     expect(await readFile(join(result.snapshotPath, 'project/assets/icon.svg'), 'utf8')).toBe('<svg/>')
     expect(await readdir(result.snapshotPath)).toEqual(['project'])
     expect(result.prompt).toContain('应用代码实施需求')
-    expect(result.prompt).toContain(result.snapshotPath)
+    expect(result.prompt).toContain(JSON.stringify(result.snapshotPath))
     await writeFile(join(f.root, 'project/one.dc.html'), 'later edits')
     expect(await readFile(join(result.snapshotPath, 'project/one.dc.html'), 'utf8')).toContain('<h1>one</h1>')
     expect(result.archiveBytes).toBeGreaterThan(0)
@@ -64,14 +64,16 @@ describe('Given 已登记设计作品的完整稿交付', () => {
   })
   test('When 作品内部包含符号链接 Then 拒绝快照且清理未完成目录', async () => {
     const f = await fixture()
-    await symlink(join(f.base, 'secret'), join(f.root, 'project/link'))
+    const outside = join(f.base, 'secret')
+    await mkdir(outside)
+    await symlink(outside, join(f.root, 'project/link'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(f.service.prepare('workspace', 'design-id')).rejects.toThrow('链接')
     expect(await readdir(join(f.workbench, 'design-handoffs'))).toEqual([])
   })
   test('When 会话交付目录被替换为链接 Then 不向链接目标写入文件', async () => {
     const f = await fixture()
     const outside = join(f.base, 'outside'); await mkdir(outside)
-    await symlink(outside, join(f.workbench, 'design-handoffs'))
+    await symlink(outside, join(f.workbench, 'design-handoffs'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(f.service.prepare('workspace', 'design-id')).rejects.toThrow('目录不可用')
     expect(await readdir(outside)).toEqual([])
   })
@@ -110,7 +112,7 @@ describe('Given 保存屏障只适用于对应 Design 顶层页面', () => {
 })
 
 test('Given 六类真实原版归档命令 When 交付完整稿 Then ZIP 可解读且包含原始元数据与所有素材', async () => {
-  const { DESIGN_BUNDLE_REVISION } = await import('@carpus/shared')
+  const { DESIGN_BUNDLE_DIR_NAME } = await import('@carpus/shared')
   const { createDesignArtifactService } = await import('./design-artifacts')
   const { getElectronExecutablePath } = await import('../../test-utils/electron-executable')
   const { resolve } = await import('node:path')
@@ -133,7 +135,7 @@ test('Given 六类真实原版归档命令 When 交付完整稿 Then ZIP 可解�
       await writeFile(join(artifact.rootPath, 'db/exports/item.json'), '{"name":"legitimate collection"}')
     }
     const asset = Buffer.from([0, 1, 2, 127, 255]); await writeFile(join(artifact.rootPath, 'assets/all.bin'), asset)
-    const skill = resolve(import.meta.dir, '../../../resources/design-bundle', DESIGN_BUNDLE_REVISION, 'skills', { canvas: 'claude-design', slides: 'claude-slides', system: 'claude-design-system', dashboard: 'claude-dashboard', motion: 'claude-motion', whiteboard: 'claude-whiteboard' }[kind])
+    const skill = resolve(import.meta.dir, '../../../resources/design-bundle', DESIGN_BUNDLE_DIR_NAME, 'skills', { canvas: 'claude-design', slides: 'claude-slides', system: 'claude-design-system', dashboard: 'claude-dashboard', motion: 'claude-motion', whiteboard: 'claude-whiteboard' }[kind])
     const delivery = createDesignDeliveryService({
       getArtifact: service.getDesignArtifact, getWorkbench: async () => workbench, getSkillPath: async () => skill, flush: async () => {},
       archive: async (_artifact, root, output) => {

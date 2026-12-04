@@ -7,6 +7,8 @@ import { writeTextFileAtomic } from '../src/main/lib/safe-file'
 
 export const releaseTargets = ['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'] as const
 export type ReleaseTarget = typeof releaseTargets[number]
+export const WINDOWS_FEED = 'releases.win.json'
+export const WINDOWS_PACK_ID = 'com.carpus.app'
 interface UpdateFile { url: string; sha512: string; size: number; blockMapSize?: number }
 interface UpdateManifest { version: string; files: UpdateFile[]; path: string; sha512: string; releaseDate?: string }
 
@@ -37,7 +39,7 @@ export function artifactName(version: string, target: ReleaseTarget, extension: 
 }
 
 function manifestName(target: ReleaseTarget): string {
-  return target.startsWith('mac-') ? 'latest-mac.yml' : target === 'win-x64' ? 'latest.yml' : 'latest-linux.yml'
+  return target.startsWith('mac-') ? 'latest-mac.yml' : 'latest-linux.yml'
 }
 
 function readManifest(directory: string, name: string, version: string): UpdateManifest {
@@ -60,21 +62,44 @@ async function validateManifest(directory: string, manifest: UpdateManifest): Pr
   }
 }
 
-export async function validateTarget(directory: string, target: ReleaseTarget, version: string): Promise<UpdateManifest> {
+/** 仅发布本次 Windows 全量包，不能混入过期 feed、delta 或其他安装器的清单。 */
+export async function validateWindowsTarget(directory: string, version: string): Promise<string> {
+  const setup = regularFile(directory, artifactName(version, 'win-x64', 'exe'))
+  if (await Bun.file(setup).slice(0, 2).text() !== 'MZ') throw new Error('Windows Setup 格式错误')
+  const feed = JSON.parse(readFileSync(regularFile(directory, WINDOWS_FEED), 'utf8')) as {
+    Assets?: { PackageId: string; Version: string; Type: string; FileName: string; SHA256: string; Size: number }[]
+  } | null
+  if (!Array.isArray(feed?.Assets) || feed.Assets.length !== 1) throw new Error('Windows 更新清单必须且只能包含本版全量包')
+  const asset = feed.Assets[0]
+  const stem = `${WINDOWS_PACK_ID}-${version}`
+  if (!asset || asset.PackageId !== WINDOWS_PACK_ID || asset.Version !== version || asset.Type !== 'Full'
+      || ![`${stem}-full.nupkg`, `${stem}-win-full.nupkg`].includes(asset.FileName)) throw new Error('Windows 更新清单的版本、应用 ID 或文件名无效')
+  const file = regularFile(directory, asset.FileName)
+  if (!Number.isSafeInteger(asset.Size) || asset.Size !== lstatSync(file).size) throw new Error(`文件大小不匹配: ${asset.FileName}`)
+  if (typeof asset.SHA256 !== 'string' || asset.SHA256.toLowerCase() !== await digest(file, 'sha256')) throw new Error(`SHA-256 不匹配: ${asset.FileName}`)
+  const header = Buffer.from(await Bun.file(file).slice(0, 4).arrayBuffer())
+  if (header.length !== 4 || header.readUInt32LE() !== 0x04034b50) throw new Error(`更新包格式错误: ${asset.FileName}`)
+  return asset.FileName
+}
+
+export async function validateTarget(directory: string, target: ReleaseTarget, version: string): Promise<UpdateManifest | undefined> {
+  if (target === 'win-x64') {
+    await validateWindowsTarget(directory, version)
+    return
+  }
   const manifest = readManifest(directory, manifestName(target), version)
   await validateManifest(directory, manifest)
-  const extensions = target.startsWith('mac-') ? ['dmg', 'zip'] : target === 'win-x64' ? ['exe'] : ['AppImage', 'deb']
+  const extensions = target.startsWith('mac-') ? ['dmg', 'zip'] : ['AppImage', 'deb']
   for (const extension of extensions) {
     const name = artifactName(version, target, extension)
     const file = regularFile(directory, name)
     // deb 用于手动安装；其它格式必须可由更新清单直接验证。
     if (extension !== 'deb' && !manifest.files.some(entry => entry.url === name)) throw new Error(`更新清单缺少 ${name}`)
-    if (extension === 'dmg' || extension === 'zip' || extension === 'exe') regularFile(directory, `${name}.blockmap`)
+    if (extension === 'dmg' || extension === 'zip') regularFile(directory, `${name}.blockmap`)
     const header = Buffer.alloc(8)
     const handle = await Bun.file(file).slice(0, 8).arrayBuffer()
     Buffer.from(handle).copy(header)
-    const valid = extension === 'exe' ? header.subarray(0, 2).toString() === 'MZ'
-      : extension === 'zip' ? header.readUInt32LE(0) === 0x04034b50
+    const valid = extension === 'zip' ? header.readUInt32LE(0) === 0x04034b50
       : extension === 'AppImage' ? header.subarray(0, 4).equals(Buffer.from([0x7f, 0x45, 0x4c, 0x46]))
       : extension === 'deb' ? header.toString() === '!<arch>\n' : true
     if (!valid) throw new Error(`安装包格式错误: ${name}`)
@@ -88,16 +113,21 @@ export async function assembleRelease(input: string, output: string, version: st
   const manifests: Partial<Record<ReleaseTarget, UpdateManifest>> = {}
   for (const target of releaseTargets) {
     const directory = join(input, target)
-    manifests[target] = await validateTarget(directory, target, version)
+    if (target === 'win-x64') {
+      const update = await validateWindowsTarget(directory, version)
+      const expected = [artifactName(version, target, 'exe'), update, WINDOWS_FEED].sort()
+      if (JSON.stringify(readdirSync(directory).sort()) !== JSON.stringify(expected)) throw new Error('Windows 发布目录混入未声明的产物')
+      for (const name of expected) copyFileSync(regularFile(directory, name), join(output, name))
+      continue
+    }
+    manifests[target] = (await validateTarget(directory, target, version))!
     for (const name of readdirSync(directory)) {
       if (name === manifestName(target) || !/\.(dmg|zip|exe|AppImage|deb|blockmap)$/.test(name)) continue
       if (!['dmg', 'zip', 'exe', 'AppImage', 'deb'].some(extension => name === artifactName(version, target, extension) || name === `${artifactName(version, target, extension)}.blockmap`)) throw new Error(`混入其它版本或架构: ${name}`)
       copyFileSync(regularFile(directory, name), join(output, name))
     }
   }
-  for (const target of ['win-x64', 'linux-x64'] as const) {
-    copyFileSync(join(input, target, manifestName(target)), join(output, manifestName(target)))
-  }
+  copyFileSync(join(input, 'linux-x64', 'latest-linux.yml'), join(output, 'latest-linux.yml'))
   const arm = manifests['mac-arm64']!
   const intel = manifests['mac-x64']!
   const merged: UpdateManifest = { ...arm, files: [...arm.files, ...intel.files] }
