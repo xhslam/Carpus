@@ -138,6 +138,9 @@ jobs:
           codesign --verify --deep --strict 'apps/electron/out/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Carpus.app'
           unzip -t apps/electron/out/*.zip > /dev/null
           hdiutil verify apps/electron/out/*.dmg
+      - name: 验证 Windows 自动替换程序
+        if: runner.os == 'Windows'
+        run: bun test apps/electron/src/main/lib/updater/windows-update-handoff.test.ts
       - name: 校验 Windows 全量更新包归档
         if: runner.os == 'Windows'
         run: 7z t apps/electron/out/*.nupkg

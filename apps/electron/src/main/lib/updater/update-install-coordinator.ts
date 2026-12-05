@@ -9,7 +9,7 @@ export interface UpdateInstallCoordinatorOptions {
   /** 停止子进程、释放文件并完成应用退出清理。 */
   prepare: () => Promise<void>
   /** 调用 electron-updater 的 quitAndInstall。 */
-  install: () => void
+  install: () => void | Promise<void>
   /** 清理或同步启动安装器失败时反馈给更新状态。 */
   onError: (error: unknown) => void
   /** 清理看门狗时限；子进程不退出时不能让应用既装不上也退不掉。 */
@@ -48,7 +48,7 @@ export function createUpdateInstallCoordinator(options: UpdateInstallCoordinator
         ])
         // 必须先发布就绪状态：quitAndInstall 会异步触发 app.quit()。
         ready = true
-        options.install()
+        await options.install()
       } catch (error) {
         // 只有本次请求还占着 pending 时才会进入这里，直接释放以便重试。
         ready = false

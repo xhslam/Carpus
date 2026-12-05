@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import type { UpdateInfo, VelopackAsset } from 'velopack'
 import type { UpdateStatus } from './updater-types'
 import { createWindowsUpdater } from './windows-updater'
+import { createIdleInstallScheduler, resolveAutomaticInstallStatus } from './idle-install-scheduler'
 
 function fixture() {
   const statuses: UpdateStatus[] = []
@@ -35,6 +36,32 @@ function fixture() {
 }
 
 describe('Given Windows 使用 Velopack 更新', () => {
+  test('When 正式 feed 下载完成 Then 不点击按钮，等 Agent 空闲后只安装一次', async () => {
+    const f = fixture()
+    let active = true
+    let tick: () => void = () => {}
+    const applied: VelopackAsset[] = []
+    const scheduler = createIdleInstallScheduler({
+      canInstall: () => !active,
+      install: () => { void updater.apply() },
+      setIntervalFn: callback => { tick = callback; return setInterval(() => {}, 60_000) },
+    })
+    const updater = createWindowsUpdater(f.manager, '1.0.0', status => {
+      const next = resolveAutomaticInstallStatus(status, {})
+      if (next.status === 'downloaded' && next.installScheduled) scheduler.request()
+    }, { apply: async asset => { applied.push(asset) } })
+    try {
+      await updater.check()
+      expect(f.manager.downloadCount).toBe(1)
+      tick()
+      expect(applied).toHaveLength(0)
+      active = false
+      tick()
+      tick()
+      expect(applied).toEqual([f.asset('1.1.0')])
+    } finally { scheduler.dispose() }
+  })
+
   test('When 并发检查同一个版本 Then 仅下载一次，准备好后才交给更新进程', async () => {
     const f = fixture()
     expect(() => f.updater.apply()).toThrow('尚未就绪')

@@ -1,7 +1,7 @@
 /**
  * 自动更新核心模块
  *
- * 检测新版本 → 自动后台下载 → 用户选择立即或空闲时重启安装。
+ * 检测新版本 → 自动后台下载 → Agent 空闲时自动重启安装。
  * 自动更新仅在打包后的生产环境中启用。
  */
 
@@ -12,12 +12,12 @@ import { getMacManualInstallReason } from './mac-update-policy'
 import { dirname, join, resolve } from 'node:path'
 import type { UpdateStatus } from './updater-types'
 import { UPDATER_IPC_CHANNELS } from './updater-types'
-import { createIdleInstallScheduler } from './idle-install-scheduler'
+import { createIdleInstallScheduler, resolveAutomaticInstallStatus } from './idle-install-scheduler'
 import { isNewerVersion } from './version'
 import { resolveUpdateConfigPath } from './update-config'
 import { createUpdateCacheCleanup, getDefaultUpdaterBaseCacheDirectory, resolveManagedPendingFile, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
 import { createUpdateInstallCoordinator } from './update-install-coordinator'
-import { createInstalledWindowsUpdater } from './windows-updater'
+import { createInstalledWindowsUpdater, shouldDeferWindowsInstall } from './windows-updater'
 
 /** 当前更新状态 */
 let currentStatus: UpdateStatus = { status: 'idle' }
@@ -42,6 +42,7 @@ let activeDownloadVersion: string | null = null
 
 let manualInstallReason: string | undefined
 let downloadedUpdateFile: string | null = null
+let pausedUpdateVersion: string | undefined
 let windowsUpdater: ReturnType<typeof createInstalledWindowsUpdater> | undefined
 
 /** 由 Agent 服务注入，覆盖所有窗口/后台 Agent 的运行状态。 */
@@ -57,7 +58,7 @@ const APPLIED_UPDATE_CACHE_CLEANUP_RETRY_DELAY_MS = 1_000
 const APPLIED_UPDATE_CACHE_CLEANUP_MAX_RETRIES = 2
 
 /**
- * 用户选择「空闲时更新」后，等待所有 Agent 结束再安装。
+ * 下载完成后等待所有 Agent 结束再安装。
  *
  * 状态检查留在主进程，避免渲染进程漏掉后台运行或其他窗口中的 Agent。
  */
@@ -71,20 +72,23 @@ const idleInstallScheduler = createIdleInstallScheduler({
 
 /** 更新状态并推送给渲染进程 */
 function setStatus(status: UpdateStatus): void {
-  if (status.status === 'downloaded' && manualInstallReason) status = { ...status, manualInstallReason, installScheduled: false }
+  status = resolveAutomaticInstallStatus(status, {
+    pausedVersion: pausedUpdateVersion,
+    manualReason: manualInstallReason,
+    defer: status.status === 'downloaded' && process.platform === 'win32' && shouldDeferWindowsInstall(status.version),
+  })
   currentStatus = status
-  if (status.status !== 'downloaded') {
-    idleInstallScheduler.cancel()
-  }
-  if (win && !win.isDestroyed()) win.webContents.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
+  if (status.status === 'downloaded' && status.installScheduled) idleInstallScheduler.request()
+  else idleInstallScheduler.cancel()
+  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
 }
 
 const updateInstallCoordinator = createUpdateInstallCoordinator({
   prepare: () => prepareForInstall(),
-  install: () => {
+  install: async () => {
     if (process.platform === 'win32') {
       if (!windowsUpdater) throw new Error('当前 Windows 安装不支持应用内更新')
-      windowsUpdater.apply()
+      await windowsUpdater.apply()
     }
     // 退出清理已经完成，移除窗口隐藏到托盘的监听器后即可安全退出。
     for (const w of BrowserWindow.getAllWindows()) {
@@ -158,8 +162,8 @@ export function getUpdateStatus(): UpdateStatus {
 
 /** 手动触发检查更新 */
 export async function checkForUpdates(): Promise<void> {
+  if (!app.isPackaged || isUpdateInstallPreparing() || isUpdateInstallReady()) return
   if (process.platform === 'win32') {
-    if (!app.isPackaged || isUpdateInstallPreparing() || isUpdateInstallReady()) return
     try {
       windowsUpdater ??= createInstalledWindowsUpdater(app.getVersion(), setStatus)
       await windowsUpdater.check()
@@ -216,8 +220,8 @@ export function installWhenIdle(): boolean {
   }
 
   console.log('[更新] 已请求空闲安装，等待所有 Agent 结束')
+  pausedUpdateVersion = undefined
   setStatus({ ...currentStatus, installScheduled: true })
-  idleInstallScheduler.request()
   return true
 }
 
@@ -235,6 +239,7 @@ export function revealDownloadedUpdate(): boolean {
 export function cancelIdleInstall(): void {
   idleInstallScheduler.cancel()
   if (currentStatus.status === 'downloaded' && currentStatus.installScheduled) {
+    pausedUpdateVersion = currentStatus.version
     setStatus({ ...currentStatus, installScheduled: false })
   }
   console.log('[更新] 已取消空闲安装请求')
@@ -260,6 +265,7 @@ function quitAndInstall(): void {
 
   // 延迟调用确保 IPC 响应已发送回渲染进程；回调内再次检查防止竞态。
   setImmediate(() => {
+    if (currentStatus.status !== 'downloaded' || !currentStatus.installScheduled) return
     if (hasActiveAgents()) {
       console.log('[更新] 安装前出现新的运行中 Agent，继续等待空闲')
       installWhenIdle()
@@ -421,7 +427,6 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
     setStatus({
       status: 'downloaded',
       version: info.version,
-      installScheduled: false,
     })
   })
 
@@ -463,11 +468,11 @@ function startUpdateChecks(mainWindow: BrowserWindow, onClose?: () => void): voi
     void checkForUpdates()
   }, 10_000)
 
-  // 每 4 小时自动检查一次；已下载版本也会检查，发现更高版本即自动替换下载。
+  // 每 30 分钟自动检查一次；已下载版本也会检查，发现更高版本即自动替换下载。
   checkInterval = setInterval(() => {
     console.log('[更新] 定时自动检查更新')
     void checkForUpdates()
-  }, 4 * 60 * 60 * 1000)
+  }, 30 * 60 * 1000)
 
   // 窗口关闭时清理定时器
   mainWindow.on('closed', () => {

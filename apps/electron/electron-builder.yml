@@ -155,6 +155,8 @@ dmg:
 # ============================================
 win:
   extraResources:
+    - from: resources/windows-update/apply.ps1
+      to: windows-update/apply.ps1
     - from: resources/agent-desktop
       to: agent-desktop
       filter:

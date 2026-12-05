@@ -69,10 +69,9 @@ import {
 import { useGlobalAgentListeners } from './hooks/useGlobalAgentListeners'
 import { tabsAtom, activeTabIdAtom, getPersistableTabState } from './atoms/tab-atoms'
 import { channelsAtom, channelsLoadedAtom } from './atoms/channel-atoms'
-import { openSettingsToTabAtom, settingsOpenAtom, settingsTabAtom } from './atoms/settings-tab'
+import { settingsOpenAtom, settingsTabAtom } from './atoms/settings-tab'
 import { Toaster } from './components/ui/sonner'
 import { toast } from 'sonner'
-import { ArrowRight } from 'lucide-react'
 import { diffCapabilities } from '@carpus/shared'
 import type { WorkspaceCapabilities } from '@carpus/shared'
 import { showCapabilityChangeToasts } from './lib/capabilities-toast'
@@ -82,10 +81,8 @@ import { GlobalShortcuts } from './components/shortcuts/GlobalShortcuts'
 import { VoiceDictationApp } from './components/voice-dictation/VoiceDictationApp'
 import { TabSwitcher } from './components/tabs/TabSwitcher'
 import { restoreAgentOnlyTabState } from './lib/agent-only-state'
-import { CarpusLogo } from './lib/model-logo'
 import { initShortcutRegistry, updateShortcutOverrides } from './lib/shortcut-registry'
 import { initializePerformanceMonitor } from './lib/performance-monitor'
-import { createUpdateReminderScheduler, type UpdateReminderScheduler } from './lib/update-reminder-scheduler'
 import './styles/globals.css'
 import 'katex/dist/katex.min.css'
 
@@ -320,151 +317,9 @@ function AgentSettingsInitializer(): null {
  * 订阅主进程推送的更新状态变化事件。
  */
 function UpdaterInitializer(): null {
-  const store = useStore()
   const setUpdateStatus = useSetAtom(updateStatusAtom)
-  const updateStatus = useAtomValue(updateStatusAtom)
-  const updateReminderSchedulerRef = useRef<UpdateReminderScheduler | null>(null)
-  const readyToastIdRef = useRef<string | number | null>(null)
-  const scheduledToastIdRef = useRef<string | number | null>(null)
 
-  useEffect(() => {
-    const cleanup = initializeUpdater(setUpdateStatus)
-    return cleanup
-  }, [setUpdateStatus])
-
-  const showDownloadedUpdateReminder = React.useCallback((version: string): void => {
-    if (readyToastIdRef.current !== null) {
-      toast.dismiss(readyToastIdRef.current)
-    }
-
-    const versionLabel = version.startsWith('v') ? version : `v${version}`
-    const manualInstallReason = store.get(updateStatusAtom).manualInstallReason
-    readyToastIdRef.current = toast.custom((toastId) => (
-      <div className="w-[344px] max-w-[calc(100vw-32px)] rounded-xl bg-background/95 p-3 text-foreground shadow-[0_12px_32px_hsl(var(--shadow-ink)/0.14)] ring-1 ring-border/5 backdrop-blur-xl dark:ring-border/10">
-        <div className="flex items-center gap-2.5">
-          <img src={CarpusLogo} alt="Carpus" className="size-8 rounded-lg" />
-          <div className="min-w-0 flex-1">
-            <div className="flex items-center gap-1.5 text-sm leading-5">
-              <span className="font-semibold tracking-tight">Carpus 更新已下载</span>
-              <span className="text-xs text-primary">{versionLabel}</span>
-            </div>
-            <p className="text-xs leading-4 text-muted-foreground">{manualInstallReason || '选择空闲更新后，将在所有 Agent 完成时安装。'}</p>
-          </div>
-        </div>
-        <div className="mt-2.5 flex items-center justify-between">
-          <button
-            type="button"
-            className="h-7 rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
-            onClick={() => toast.dismiss(toastId)}
-          >
-            取消
-          </button>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              className="flex h-7 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
-              onClick={() => {
-                store.set(openSettingsToTabAtom, 'about')
-              }}
-            >
-              查看更新
-              <ArrowRight size={13} />
-            </button>
-            <button
-              type="button"
-              className="h-7 rounded-md bg-primary px-2.5 text-xs font-medium text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 active:scale-[0.96]"
-              onClick={() => {
-                toast.dismiss(toastId)
-                readyToastIdRef.current = null
-                if (manualInstallReason) {
-                  void window.electronAPI.updater?.revealDownloadedUpdate()
-                    .catch(() => toast.error('无法显示更新包，请在关于/更新中重新检查'))
-                  return
-                }
-                void window.electronAPI.updater?.installWhenIdle()
-                  .then((scheduled) => {
-                    if (!scheduled) {
-                      toast.error('更新尚未准备好，请稍后重试')
-                      return
-                    }
-
-                    scheduledToastIdRef.current = toast.custom((scheduledToastId) => (
-                      <div className="w-[312px] max-w-[calc(100vw-32px)] rounded-xl bg-background/95 p-3 text-foreground shadow-[0_12px_32px_hsl(var(--shadow-ink)/0.14)] ring-1 ring-border/5 backdrop-blur-xl dark:ring-border/10">
-                        <div className="flex items-center gap-2.5">
-                          <img src={CarpusLogo} alt="Carpus" className="size-7 rounded-md" />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold tracking-tight">已安排空闲时更新</p>
-                            <p className="text-xs leading-4 text-muted-foreground">当前任务结束后会自动重启安装。</p>
-                          </div>
-                        </div>
-                        <div className="mt-2 flex justify-end">
-                          <button
-                            type="button"
-                            className="h-7 rounded-md px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-foreground active:scale-[0.96]"
-                            onClick={() => {
-                              void window.electronAPI.updater?.cancelIdleInstall()
-                              toast.dismiss(scheduledToastId)
-                              scheduledToastIdRef.current = null
-                            }}
-                          >
-                            取消安排
-                          </button>
-                        </div>
-                      </div>
-                    ), {
-                      duration: Infinity,
-                      dismissible: false,
-                      unstyled: true,
-                    })
-                  })
-                  .catch(() => {
-                    toast.error('无法安排空闲更新，请稍后重试')
-                  })
-              }}
-            >
-              {manualInstallReason ? '显示安装包' : '空闲时更新'}
-            </button>
-          </div>
-        </div>
-      </div>
-    ), {
-      duration: Infinity,
-      dismissible: false,
-      unstyled: true,
-    })
-  }, [store])
-
-  useEffect(() => {
-    if (!updateReminderSchedulerRef.current) {
-      updateReminderSchedulerRef.current = createUpdateReminderScheduler({
-        remind: showDownloadedUpdateReminder,
-      })
-    }
-
-    const scheduler = updateReminderSchedulerRef.current
-    const isInstallScheduled = updateStatus.status === 'downloaded' && updateStatus.installScheduled === true
-    if (!isInstallScheduled && scheduledToastIdRef.current !== null) {
-      toast.dismiss(scheduledToastIdRef.current)
-      scheduledToastIdRef.current = null
-    }
-
-    if (updateStatus.status !== 'downloaded' || isInstallScheduled) {
-      scheduler.stop()
-      if (readyToastIdRef.current !== null) {
-        toast.dismiss(readyToastIdRef.current)
-        readyToastIdRef.current = null
-      }
-      return
-    }
-
-    scheduler.start(updateStatus.version || '新版本')
-  }, [showDownloadedUpdateReminder, updateStatus.installScheduled, updateStatus.status, updateStatus.version])
-
-  useEffect(() => () => {
-    updateReminderSchedulerRef.current?.stop()
-    if (readyToastIdRef.current !== null) toast.dismiss(readyToastIdRef.current)
-    if (scheduledToastIdRef.current !== null) toast.dismiss(scheduledToastIdRef.current)
-  }, [])
+  useEffect(() => initializeUpdater(setUpdateStatus), [setUpdateStatus])
 
   return null
 }

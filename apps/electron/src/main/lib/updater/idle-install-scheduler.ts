@@ -1,3 +1,5 @@
+import type { UpdateStatus } from './updater-types'
+
 /**
  * 空闲安装调度器
  *
@@ -67,4 +69,12 @@ export function createIdleInstallScheduler({
   }
 
   return { request, cancel, dispose: cancel }
+}
+
+/** 下载成功默认排队；用户取消、平台不能自动安装或近期失败时保留设置中的手动入口。 */
+export function resolveAutomaticInstallStatus(status: UpdateStatus, options: { pausedVersion?: string; manualReason?: string; defer?: boolean }): UpdateStatus {
+  if (status.status !== 'downloaded') return status
+  return { ...status, manualInstallReason: options.manualReason,
+    installScheduled: !options.manualReason && (status.installScheduled ?? (!options.defer && options.pausedVersion !== status.version)),
+  }
 }

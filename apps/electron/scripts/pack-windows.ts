@@ -12,6 +12,8 @@ if (process.platform !== 'win32') throw new Error('Windows 打包须在 Windows 
 if (!existsSync(join(unpacked, 'resources/app.asar.unpacked/node_modules/velopack/lib/native', native))) {
   throw new Error('Windows 安装包缺少 Velopack x64 原生模块')
 }
+if (!existsSync(join(unpacked, 'resources/windows-update/apply.ps1'))) throw new Error('Windows 安装包缺少自动更新助手')
+
 function run(command: string, args: string[]): void {
   const result = spawnSync(command, args, { stdio: 'inherit', windowsHide: true })
   if (result.error) throw result.error
