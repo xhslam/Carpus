@@ -91,7 +91,7 @@ import {
   normalizePermissionInput,
   restorePiInput,
 } from './pi-message-adapter'
-import { DEFAULT_CONTEXT_WINDOW, buildModel } from './pi-model-registry'
+import { DEFAULT_CONTEXT_WINDOW, buildModel, stripLegacyAgentSdkContextSuffix } from './pi-model-registry'
 import { PendingPromptSkillActivationTracker } from './pi-skill-activation-tracker'
 import { CarpusTaskProgressController, type CarpusTaskItem } from './pi-task-progress'
 import { normalizePiToolResultDetails, serializePiToolResultPayload } from './pi-tool-result-json'
@@ -240,6 +240,76 @@ interface ActivePiSession {
   queuedMessageAdmission: PiQueuedMessageAdmissionGate
   queuedMessageReceipts?: PiQueuedMessageReceiptTracker
   onSkillActivated?: (activations: SkillActivation[], userMessageUuid: string) => void
+  /** 本轮 query 的原始输入；运行中切换模型时据此重建目标模型。 */
+  queryInput?: PiAgentQueryOptions
+  /** 当前生效的模型对象；注入时切换模型后会更新。 */
+  model?: PiResolvedModel
+  /** 当前生效的模型 ID；注入时切换模型后会更新。 */
+  modelId?: string
+  /** 串行化运行中的模型切换，避免并发注入互相覆盖。 */
+  modelSwitch?: Promise<void>
+  /** 测试与受管运行时可注入的模型解析器；默认走 buildModel。 */
+  resolveModel?: (modelId: string) => Promise<PiResolvedModel>
+}
+
+/** buildModel 解析出的模型对象（不同 provider 的 ModelRuntime 结构一致）。 */
+type PiResolvedModel = Awaited<ReturnType<typeof buildModel>>['model']
+
+function createModelSwitchFailedError(message: string): Error & { code: string } {
+  return Object.assign(new Error(message), { code: 'agent.model.switch_failed' })
+}
+
+/**
+ * 在不中断当前 Pi session 的前提下切换模型。
+ *
+ * Pi 的 AgentSession.setModel 会校验鉴权并把 model_change 写入 transcript，
+ * 因此注入消息前必须先完成切换；解析或鉴权失败时抛 agent.model.switch_failed，
+ * 由调用方改走 deferred queue，绝不能静默沿用旧模型。
+ */
+async function switchActiveSessionModel(
+  active: ActivePiSession,
+  session: AgentSession,
+  requestedModelId: string,
+): Promise<void> {
+  const queryInput = active.queryInput
+  const targetModelId = stripLegacyAgentSdkContextSuffix(requestedModelId)
+  if (!targetModelId) return
+  const previousModelId = session.model?.id ?? active.modelId
+  if (previousModelId === targetModelId) return
+  // 拿不到本轮输入就无法安全重建模型；宁可拒绝注入，也不能静默沿用旧模型。
+  if (!queryInput) {
+    throw createModelSwitchFailedError(`运行中切换模型失败（${targetModelId}）：缺少本轮运行上下文`)
+  }
+
+  const run = async (): Promise<void> => {
+    try {
+      const model = active.resolveModel
+        ? await active.resolveModel(targetModelId)
+        : (await buildModel(await import('@earendil-works/pi-coding-agent'), { ...queryInput, model: targetModelId })).model
+      if (model.id !== targetModelId) {
+        throw new Error(`解析到的模型与请求不一致: ${model.id}`)
+      }
+      await session.setModel(model)
+      active.model = model
+      active.modelId = model.id
+      console.log(`[Pi 适配器] 运行中已切换模型: ${previousModelId ?? '未知'} -> ${model.id}`)
+      // 让编排层与 UI 知道实际模型已变化（同时会按外发同意规则重新校验桌面控制授权）。
+      // 回调失败不能影响本条消息注入。
+      try {
+        queryInput.onModelResolved?.(model.id)
+      } catch (error) {
+        console.warn('[Pi 适配器] 回传运行中切换后的模型失败:', error)
+      }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      throw createModelSwitchFailedError(`运行中切换模型失败（${targetModelId}）：${reason}`)
+    }
+  }
+
+  // 前一次切换失败不应阻塞后续尝试；并发注入按提交顺序串行执行。
+  const chained = (active.modelSwitch ?? Promise.resolve()).then(run, run)
+  active.modelSwitch = chained.then(() => {}, () => {})
+  await chained
 }
 
 function createInactiveQueueError(): Error & { code: string } {
@@ -1564,6 +1634,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
   async *query(input: PiAgentQueryOptions): AsyncIterable<SDKMessage> {
     const active = createActivePiSession()
     active.referenceTurns = new ReferenceTurnTracker(input.contextRefs ?? captureReferenceSnapshot(input.sessionId))
+    active.queryInput = input
     if (input.compactRequest) active.queuedMessageAdmission.close()
     this.activeSessions.set(input.sessionId, active)
     const queue = createAsyncQueue<SDKMessage>()
@@ -1625,6 +1696,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         .filter((entry) => entry.type === 'message')
         .map((entry) => entry.message), input.liveProgress)
       const { modelRuntime, model } = await buildModel(sdk, input)
+      // 运行中注入消息可能切换模型；后续按请求构造上下文的闭包必须读取最新模型。
+      active.model = model
+      active.modelId = model.id
       const autoCompactionReserveTokens = calculatePiAutoCompactionReserveTokens(
         model.contextWindow ?? DEFAULT_CONTEXT_WINDOW,
       )
@@ -1664,17 +1738,20 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         ...buildPiRemoteConnectionSettings(input),
         httpIdleTimeoutMs: input.httpIdleTimeoutMs ?? PI_MODEL_IDLE_TIMEOUT_MS,
       })
+      // 运行中切换模型后 reasoning 能力可能随之变化，profile 必须按当前模型重新解析。
+      const resolveCurrentOpenAIReasoningProfile = () => resolveReasoningProfile({
+        modelId: active.modelId ?? input.model,
+        transport: inferReasoningTransport(input.provider),
+      })
+      const resolveCurrentDeepSeekReasoningProfile = () => resolveReasoningProfile({
+        modelId: active.modelId ?? input.model,
+        transport: 'anthropic-messages',
+      })
       const openAIReasoningProfile = (input.provider === 'openai-codex' || input.provider === 'xai' || input.provider === 'openai-responses')
-        ? resolveReasoningProfile({
-          modelId: input.model,
-          transport: inferReasoningTransport(input.provider),
-        })
+        ? resolveCurrentOpenAIReasoningProfile()
         : undefined
       const deepSeekReasoningProfile = input.provider === 'deepseek'
-        ? resolveReasoningProfile({
-          modelId: input.model,
-          transport: 'anthropic-messages',
-        })
+        ? resolveCurrentDeepSeekReasoningProfile()
         : undefined
       const projectInstructionScope = input.projectInstructionScope
         ? new ProjectInstructionScopeController({
@@ -1722,13 +1799,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         ...(projectInstructionScope ? [projectInstructionScope.createExtension()] : []),
         ...(openAIReasoningProfile
           ? [createOpenAIReasoningRequestExtension({
-              profile: openAIReasoningProfile,
+              get profile() { return resolveCurrentOpenAIReasoningProfile() },
               thinkingLevel: input.openAIThinkingLevel,
             })]
           : []),
         ...(deepSeekReasoningProfile?.encodings['anthropic-messages']?.kind === 'deepseek-output-effort'
           ? [createDeepSeekReasoningRequestExtension({
-              profile: deepSeekReasoningProfile,
+              get profile() { return resolveCurrentDeepSeekReasoningProfile() },
               thinkingLevel: input.thinkingLevel,
             })]
           : []),
@@ -1780,8 +1857,8 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           sessionId: input.sessionId,
           contextRefs: active.referenceTurns?.get() ?? [],
           channelId: input.channelId,
-          modelId: input.model,
-          contextWindow: model.contextWindow,
+          modelId: active.modelId ?? input.model,
+          contextWindow: active.model?.contextWindow ?? model.contextWindow,
           messages: transformed,
           signal,
         })
@@ -1812,7 +1889,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
           const timeoutMs = options?.timeoutMs ?? retrySettings.timeoutMs ?? (configuredTimeoutMs === 0 ? 2_147_483_647 : configuredTimeoutMs)
           const websocketConnectTimeoutMs = options?.websocketConnectTimeoutMs ?? settingsManager.getWebSocketConnectTimeoutMs()
 
-          return piAi.stream(requestModel, context, withCodexFastModeServiceTier({
+          const streamOptions = {
             ...options,
             apiKey: auth.apiKey,
             env,
@@ -1821,7 +1898,13 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             maxRetries: options?.maxRetries ?? retrySettings.maxRetries,
             maxRetryDelayMs: options?.maxRetryDelayMs ?? retrySettings.maxRetryDelayMs,
             headers: { ...auth.headers, ...options?.headers },
-          }))
+          }
+          // 运行中可能切到不支持 Fast Mode 的模型；此时不能继续附加 priority service tier。
+          return piAi.stream(
+            requestModel,
+            context,
+            isCodexFastModeSupportedModel(requestModel.id) ? withCodexFastModeServiceTier(streamOptions) : streamOptions,
+          )
         }
       }
       // 代理作用域必须只覆盖模型 provider stream：在整个 session.prompt() 链上设
@@ -2322,6 +2405,11 @@ export class PiAgentAdapter implements AgentProviderAdapter {
     assertCurrentSession()
     const session = await waitForActiveSession(active)
     assertCurrentSession()
+    // 用户在运行中切换了模型：必须先切模型再注入，否则这条消息仍会由旧模型处理。
+    if (options?.modelId) {
+      await switchActiveSessionModel(active, session, options.modelId)
+      assertCurrentSession()
+    }
     if (active.runtimeGuard?.shouldStopBeforeNextTurn()) {
       session.agent.clearAllQueues()
       const stopOverride = active.runtimeGuard.getLimitResultOverride()

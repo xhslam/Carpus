@@ -133,6 +133,7 @@ import {
 } from '@/atoms/agent-atoms'
 import type { AgentStreamState } from '@/atoms/agent-atoms'
 import { openSettingsToTabAtom } from '@/atoms/settings-tab'
+import { activeOnDemandOverlayAtom, toggleOnDemandOverlayAtom } from '@/atoms/on-demand-panel-atoms'
 import { intelligentUiEnabledAtom, longTextPasteAsAttachmentEnabledAtom } from '@/atoms/ui-preferences'
 import { IntelligentUiSessionProvider } from '@/components/intelligent-ui/IntelligentUiContext'
 import type { IntelligentUiAction } from '@/components/intelligent-ui/intelligent-ui-policy'
@@ -333,6 +334,7 @@ function getErrorMessage(error: unknown): string {
 // ===== 思考模式 Hover Popover =====
 
 interface SessionThinkingConfig {
+  modelId: string | undefined
   thinkingLevel: AgentThinkingLevel
   capability: ReasoningCapability
   onThinkingLevelChange: (level: AgentThinkingLevel) => void
@@ -418,6 +420,7 @@ function AgentThinkingPopover({ agentThinking, onToggle, reasoningConfig, subscr
         <div className="flex flex-col gap-3">
           {reasoningConfig ? (
             <ReasoningStrengthSlider
+              modelId={reasoningConfig.modelId}
               thinkingLevel={reasoningConfig.thinkingLevel}
               capability={reasoningConfig.capability}
               onThinkingLevelChange={reasoningConfig.onThinkingLevelChange}
@@ -539,6 +542,18 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   )
   const referenceContextWindowAtom = React.useMemo(() => atom((get) => get(agentSessionStreamingStateAtomFamily(sessionId))?.contextWindow), [sessionId])
   const referenceContextWindow = useAtomValue(referenceContextWindowAtom)
+  // 主进程/SDK 确认的本轮实际模型；与所选模型不一致时必须让用户看见。
+  const resolvedModelAtom = React.useMemo(() => atom((get) => get(agentSessionStreamingStateAtomFamily(sessionId))?.resolvedModel), [sessionId])
+  const resolvedModel = useAtomValue(resolvedModelAtom)
+  React.useEffect(() => {
+    if (!resolvedModel || !agentModelId) return
+    // `[1m]` 是历史上下文变体后缀，比较前统一剥离。
+    const normalize = (modelId: string): string => modelId.replace(/\[1m\]$/i, '').trim().toLowerCase()
+    if (normalize(resolvedModel) === normalize(agentModelId)) return
+    toast.warning('实际运行的模型与所选模型不一致', {
+      description: `本轮实际使用 ${resolvedModel}，当前选择为 ${agentModelId}。`,
+    })
+  }, [resolvedModel, agentModelId])
   const referenceBudget = Math.min(ABSOLUTE_TIER_A_TOKEN_LIMIT, Math.floor(inferBudgetContextWindow(agentModelId || undefined, referenceContextWindow) * DEFAULT_BUDGET_RATIO))
   const [isUpdatingRefs, setIsUpdatingRefs] = React.useState(false)
   const savedContextRefsRef = React.useRef(currentContextRefs)
@@ -1119,7 +1134,11 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     // 否则“发送后立刻切走再切回”会短暂回退到旧消息数组。
     // 本地乐观消息优先于正在进行中的旧 IPC 快照。
     if (activeComposerSessionRef.current !== sessionId) {
-      setMessagesCache((prev) => setSessionMessagesCache(prev, sessionId, [...(prev.get(sessionId) ?? []), message]))
+      setMessagesCache((prev) => {
+        const snapshot = prev.get(sessionId)
+        // 预算淘汰后没有完整基线；不要让一条乐观消息冒充完整历史。
+        return snapshot ? setSessionMessagesCache(prev, sessionId, [...snapshot, message]) : prev
+      })
       return
     }
     messagesMutationVersionRef.current += 1
@@ -1201,6 +1220,12 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     try {
       await beforeSubmit?.(input)
       const result = await window.electronAPI.submitOrEnqueueAgentMessage(input)
+      if (result.modelSwitch === 'deferred') {
+        // 运行中换不了模型（跨渠道/模型不可用/鉴权失败）：明确告知不会用旧模型处理这条消息。
+        toast.warning('当前运行无法切换到该模型', {
+          description: '消息已排队，将在本轮结束后用新模型重新执行。',
+        })
+      }
       if (result.disposition === 'injected') {
         appendLiveUserMessage(createUserSDKMessage(payload.rawText, message.id, Date.now()))
         setQueuedMessages((prev) => removeQueuedMessage(prev, message.id))
@@ -2057,7 +2082,8 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
 
   /** ModelSelector 选择回调 */
   const handleModelSelect = React.useCallback((option: ModelOption): void => {
-    // 运行中的 Agent query 会继续使用启动时的模型；这里只更新会话配置，供本轮结束后的下一轮使用。
+    // 运行中的 Agent 可能仍在用旧模型处理当前 turn；这里只更新会话配置。
+    // 是否立即生效由主进程按实时运行状态决定，不能只看 renderer 的 streaming 快照。
     const modelSwitchDeferred = streaming || backgroundWaiting
 
     // 更新当前会话的 per-session 配置
@@ -2107,9 +2133,16 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       })
       .catch(console.error)
 
-    if (modelSwitchDeferred) {
-      toast.info('模型已切换，本轮结束后生效')
-    }
+    // 提示必须依据主进程的实时运行状态：renderer 的 streaming 快照可能与主进程不一致，
+    // 且运行中注入消息现在会真正切换模型，不能再一律提示「本轮结束后生效」。
+    void window.electronAPI.listActiveAgentSessionSnapshots()
+      .then((snapshots) => {
+        if (!snapshots.some((snapshot) => snapshot.sessionId === sessionId)) return
+        toast.info('模型已切换', {
+          description: '当前运行的后续消息将改用新模型；若新模型属于其他渠道，则本轮结束后生效。',
+        })
+      })
+      .catch(console.error)
   }, [sessionId, streaming, backgroundWaiting, setSessionChannelMap, setSessionModelMap, setDefaultChannelId, setDefaultModelId, setAgentSessions])
 
   const handleCodexFastModeChange = React.useCallback(async (): Promise<void> => {
@@ -3177,6 +3210,13 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     (allAskUserRequests.get(sessionId)?.length ?? 0) > 0 ||
     (allExitPlanRequests.get(sessionId)?.length ?? 0) > 0
   const hasBlockingRequests = hasBannerOverlay || (allPermissionRequests.get(sessionId)?.length ?? 0) > 0
+  const activeOnDemandOverlay = useAtomValue(activeOnDemandOverlayAtom)
+  const toggleOnDemandOverlay = useSetAtom(toggleOnDemandOverlayAtom)
+  const loadingTaskStatus = hasBlockingRequests ? '等待你的确认'
+    : streaming ? 'Agent 正在执行'
+    : backgroundWaiting ? '后台任务仍在运行'
+    : sessionMeta?.completedButUnconfirmed ? '上次执行已结束，待查看'
+    : '正在恢复会话'
   const canSendQueuedNow = messagesLoaded && (streaming || !messagesRefreshing) && !!agentChannelId && hasAvailableModel && !hasBlockingRequests && !isStopping
   const queuedSendInFlightRef = React.useRef(false)
   const sendingQueuedMessageIdsRef = React.useRef<Set<string>>(new Set())
@@ -3391,6 +3431,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           key={`${reasoningCapabilityKey}:${effectiveReasoningCapability?.levels.join(',') ?? ''}`}
           subscriptionThinkingState={subscriptionThinkingState}
           reasoningConfig={effectiveReasoningCapability ? {
+            modelId: agentModelId ?? undefined,
             thinkingLevel: openAIThinkingLevel,
             capability: effectiveReasoningCapability,
             onThinkingLevelChange: (level) => { void updateReasoningLevel(level) },
@@ -3581,6 +3622,15 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           'flex min-h-0 flex-1 w-full flex-col overflow-hidden',
           embedded ? 'max-w-none' : 'agent-conversation-column max-w-3xl mx-auto',
         )}>
+        {!messagesLoaded && !embedded && sessionMeta && !sessionMeta.isDraft && (
+          <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4 py-1 text-xs text-muted-foreground">
+            <span role="status">{loadingTaskStatus}</span>
+            <Button type="button" variant="ghost" size="sm" className="h-7 text-xs"
+              onClick={() => { if (activeOnDemandOverlay !== 'changes') toggleOnDemandOverlay('changes') }}>
+              查看改动
+            </Button>
+          </div>
+        )}
         {/* 消息区域 */}
         <AgentMessages
           sessionId={sessionId}

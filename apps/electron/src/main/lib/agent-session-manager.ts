@@ -10,6 +10,7 @@
 
 import { readFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, statSync, type WriteStream } from 'node:fs'
 import { createInterface } from 'node:readline'
+import { readJsonlSnapshot } from './read-jsonl-snapshot'
 import { writeJsonFileAtomic, writeTextFileAtomic, readJsonFileSafe } from './safe-file'
 import { randomUUID } from 'node:crypto'
 import { rmSyncWithRetry, renameWithRetry } from './fs-retry'
@@ -634,6 +635,20 @@ export function getAgentSessionSDKMessages(id: string): SDKMessage[] {
     const lines = raw.split('\n').filter((line) => line.trim())
     return parseJsonlLenient<unknown>(lines, `读取 SDKMessage (${id})`).map(normalizePersistedSDKMessage)
   } catch (error) {
+    console.error(`[Agent 会话] 读取 SDKMessage 失败 (${id}):`, error)
+    return []
+  }
+}
+
+/** 会话 UI 的异步完整快照；严格写回与模型上下文仍用原有读取契约。 */
+export async function readAgentSessionSDKMessagesForDisplay(id: string): Promise<SDKMessage[]> {
+  try {
+    return await readJsonlSnapshot(getAgentSessionMessagesPath(id), normalizePersistedSDKMessage, (lineNumber, error) => {
+      console.warn(`[Agent 会话] 读取 SDKMessage (${id}) — JSONL 第 ${lineNumber} 行解析失败，已跳过:`, error instanceof Error ? error.message : String(error))
+    })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+    // 与旧读取一致，读取失败不把部分记录视为完整历史。
     console.error(`[Agent 会话] 读取 SDKMessage 失败 (${id}):`, error)
     return []
   }

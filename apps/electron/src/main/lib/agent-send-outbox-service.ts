@@ -84,7 +84,18 @@ export function cancelQueuedAgentSend(input: AgentCancelQueuedMessageInput): boo
 }
 export function retryAgentSendOutbox(input: AgentQueuedMessageControlInput, target: WebContents): Promise<AgentSendOutboxRetryResult> {
   return recovery.retry(input, async (retryInput) => {
-    const result = await submitAgentMessageOnce(input.sessionId, input.messageId, () => submitOrEnqueueAgentMessage(retryInput, target))
+    // 日志里的输入是失败当时的快照；重试必须采用会话当前选择的渠道/模型，
+    // 否则「切了模型再重试」仍会用旧模型。非用户触发的条目保持原快照。
+    const meta = getAgentSessionMeta(input.sessionId)
+    const isUserTriggered = !retryInput.triggeredBy || retryInput.triggeredBy === 'user'
+    const refreshedInput = meta && isUserTriggered
+      ? {
+        ...retryInput,
+        ...(meta.channelId ? { channelId: meta.channelId } : {}),
+        ...(meta.modelId ? { modelId: meta.modelId } : {}),
+      }
+      : retryInput
+    const result = await submitAgentMessageOnce(input.sessionId, input.messageId, () => submitOrEnqueueAgentMessage(refreshedInput, target))
     return result.duplicate ? { disposition: result.acceptedAs === 'queued' ? 'queued' : 'accepted' } : result.value
   })
 }

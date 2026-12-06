@@ -65,6 +65,7 @@ import {
   agentSideTemporaryAgentMapAtom,
   agentSideDelegationMapAtom,
   agentSDKMessagesCacheAtom,
+  agentMessageRefreshAtom,
   agentLiveMessagesAtomFamily,
   agentSessionDraftsAtom,
   agentSessionDraftSyncVersionsAtom,
@@ -315,7 +316,7 @@ function escapeHtml(value: string): string {
   })[char] ?? char)
 }
 
-function getLatestExplorationConclusion(messages: SDKMessage[], sourceMessageId: string): string {
+function getLatestExplorationConclusion(messages: SDKMessage[], sourceMessageId: string, sourceInPersistedHistory = false): string {
   // fork 会复制分叉点之前的完整历史；只能带回锚点之后的新 assistant 回复，
   // 否则刚打开分支就会把主线已有结论误当作探索结果。
   let sourceIndex = -1
@@ -326,7 +327,7 @@ function getLatestExplorationConclusion(messages: SDKMessage[], sourceMessageId:
       break
     }
   }
-  if (sourceIndex < 0) return ''
+  if (sourceIndex < 0 && !sourceInPersistedHistory) return ''
 
   for (let index = messages.length - 1; index > sourceIndex; index -= 1) {
     const message = messages[index] as { type?: unknown; message?: { content?: unknown } }
@@ -401,22 +402,50 @@ function ExplorationBringBackAction({
   branch: AgentExplorationBranchTab
   sessions: AgentSessionMeta[]
 }): React.ReactElement {
-  const explorationMessagesCache = useAtomValue(agentSDKMessagesCacheAtom)
+  const cachedMessages = useAtomValue(agentSDKMessagesCacheAtom).get(branch.sessionId)
+  const refreshVersion = useAtomValue(agentMessageRefreshAtom).get(branch.sessionId) ?? 0
   const explorationLiveMessages = useAtomValue(agentLiveMessagesAtomFamily(branch.sessionId))
+  const [persistedSummary, setPersistedSummary] = React.useState<{
+    sessionId: string
+    sourceMessageId: string
+    refreshVersion: number
+    hasSource: boolean
+    hasConclusion: boolean
+  } | null>(null)
+  const { sessionId: branchId, sourceMessageId } = branch
+  const hasCachedMessages = cachedMessages !== undefined
+  React.useEffect(() => {
+    if (hasCachedMessages) return
+    let cancelled = false
+    void window.electronAPI.getAgentSessionSDKMessages(branchId).then((messages) => {
+      if (cancelled) return
+      setPersistedSummary({
+        sessionId: branchId,
+        sourceMessageId,
+        refreshVersion,
+        hasSource: messages.some((message) => (message as { uuid?: unknown }).uuid === sourceMessageId),
+        hasConclusion: Boolean(getLatestExplorationConclusion(messages, sourceMessageId)),
+      })
+    }).catch(console.error)
+    return () => { cancelled = true }
+  }, [branchId, sourceMessageId, refreshVersion, hasCachedMessages])
   const parentDrafts = useAtomValue(agentSessionDraftsAtom)
   const parentDraftHtml = useAtomValue(agentSessionDraftHtmlAtom)
   const setParentDrafts = useSetAtom(agentSessionDraftsAtom)
   const setParentDraftSyncVersions = useSetAtom(agentSessionDraftSyncVersionsAtom)
   const setParentDraftHtml = useSetAtom(agentSessionDraftHtmlAtom)
-  const latestExplorationConclusion = React.useMemo(
-    () => getLatestExplorationConclusion(
-      [...(explorationMessagesCache.get(branch.sessionId) ?? []), ...explorationLiveMessages],
-      branch.sourceMessageId,
-    ),
-    [branch.sessionId, branch.sourceMessageId, explorationLiveMessages, explorationMessagesCache],
-  )
+  const hasExplorationConclusion = React.useMemo(() => {
+    if (cachedMessages) {
+      return Boolean(getLatestExplorationConclusion([...cachedMessages, ...explorationLiveMessages], sourceMessageId))
+    }
+    // 超预算时只保留这个判断结果，不在侧栏再次长期持有完整历史。
+    const summary = persistedSummary?.sessionId === branchId && persistedSummary.sourceMessageId === sourceMessageId
+      && persistedSummary.refreshVersion === refreshVersion ? persistedSummary : null
+    return summary?.hasConclusion === true
+      || Boolean(getLatestExplorationConclusion(explorationLiveMessages, sourceMessageId, summary?.hasSource))
+  }, [branchId, sourceMessageId, refreshVersion, cachedMessages, persistedSummary, explorationLiveMessages])
   const handleBringExplorationBack = React.useCallback(() => {
-    if (!latestExplorationConclusion) {
+    if (!hasExplorationConclusion) {
       toast.info('探索分支还没有可带回的 Agent 结论')
       return
     }
@@ -443,16 +472,16 @@ function ExplorationBringBackAction({
       return next
     })
     toast.success('已添加探索引用', { description: '探索 Tab 保持打开；主会话发送后 Agent 会读取该标记。' })
-  }, [branch.sessionId, latestExplorationConclusion, parentDraftHtml, parentDrafts, parentSessionId, sessions, setParentDraftHtml, setParentDrafts, setParentDraftSyncVersions])
+  }, [branch.sessionId, hasExplorationConclusion, parentDraftHtml, parentDrafts, parentSessionId, sessions, setParentDraftHtml, setParentDrafts, setParentDraftSyncVersions])
 
   return (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon" className="size-7 active:scale-[0.96]" onClick={handleBringExplorationBack} disabled={!latestExplorationConclusion} aria-label="添加探索引用">
+        <Button variant="ghost" size="icon" className="size-7 active:scale-[0.96]" onClick={handleBringExplorationBack} disabled={!hasExplorationConclusion} aria-label="添加探索引用">
           <GitMerge className="size-3.5" />
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">{latestExplorationConclusion ? '将探索后新增内容作为会话引用添加到主线草稿；探索 Tab 保持打开，不会自动发送' : '完成一轮新的探索回复后即可添加引用'}</TooltipContent>
+      <TooltipContent side="bottom">{hasExplorationConclusion ? '将探索后新增内容作为会话引用添加到主线草稿；探索 Tab 保持打开，不会自动发送' : '完成一轮新的探索回复后即可添加引用'}</TooltipContent>
     </Tooltip>
   )
 }

@@ -42,14 +42,15 @@ describe('Given 完全收起的左侧导航', () => {
 })
 
 describe('Given 侧边栏项目分组与树形边界', () => {
-  test('When 渲染活跃视图 Then 项目标题可独立折叠，创建操作收纳在标题菜单中', () => {
-    expect(sidebarSource).toContain("id: 'agent-projects-heading'")
+  test('When 渲染活跃视图 Then 项目标题可独立折叠，加号提供两个创建入口', () => {
+    expect(sidebarSource).toContain('data-sidebar-projects=""')
     expect(sidebarSource).toContain('label="项目"')
     expect(sidebarSource).toContain('projectsSectionCollapsed')
     expect(sidebarSource).toContain('aria-label="折叠所有项目"')
     expect(sidebarSource).toContain('aria-label="新建项目"')
-    expect(sidebarSource).toContain('<span>新建空白项目</span>')
-    expect(sidebarSource).toContain('<span>从本地文件夹创建项目</span>')
+    expect(sidebarSource).toContain('data-sidebar-project-actions=""')
+    expect(sidebarSource).toContain('aria-label="新建空白项目"')
+    expect(sidebarSource).toContain('aria-label="从本地文件夹创建项目"')
     expect(sidebarSource).not.toContain('活跃视图下固定在工作区导航下方的项目操作栏')
   })
 

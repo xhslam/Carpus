@@ -98,21 +98,24 @@ beforeAll(async () => { renderer = await createElectronRendererHarness(fixtureSo
 afterAll(async () => { await renderer?.dispose() })
 
 describe('代码审查改动列表', () => {
-  test('Given 1200 个改动文件 When 打开列表 Then 只挂载视口附近的行且滚动到底能看到最后一个文件', async () => {
-    const result = await renderer.run<{ rendered: number; listHeight: number; bottomVisible: boolean; errors: string[] }>(`
+  test('Given 1200 个改动文件 When 打开列表 Then 隐藏滚动条，且虚拟列表仍可滚动到最后一个文件', async () => {
+    const result = await renderer.run<{ rendered: number; listHeight: number; scrollbarHidden: boolean; scrolled: boolean; bottomVisible: boolean; errors: string[] }>(`
       const api = window.diffListTest
       await api.mount(1200)
       const rendered = api.rowCount()
       const listHeight = api.listHeight()
       const scroller = api.scroller()
-      const before = { top: scroller.scrollTop, height: scroller.scrollHeight, client: scroller.clientHeight }
+      const scrollbarHidden = getComputedStyle(scroller).scrollbarWidth === 'none'
+      const before = scroller.scrollTop
       await api.scrollToBottom('file-1199.ts')
-      const after = { top: scroller.scrollTop, height: scroller.scrollHeight, client: scroller.clientHeight, rows: api.rowCount() }
-      return { rendered, listHeight, before, after, tail: api.text().slice(-300), bottomVisible: api.text().includes('file-1199.ts'), errors: api.errors }
+      return { rendered, listHeight, scrollbarHidden, scrolled: scroller.scrollTop > before,
+        bottomVisible: api.text().includes('file-1199.ts'), errors: api.errors }
     `)
     expect(result.errors).toEqual([])
     expect(result.rendered).toBeLessThan(80)
     expect(result.listHeight).toBeGreaterThan(30_000)
+    expect(result.scrollbarHidden).toBe(true)
+    expect(result.scrolled).toBe(true)
     expect(result.bottomVisible).toBe(true)
   }, 60_000)
 

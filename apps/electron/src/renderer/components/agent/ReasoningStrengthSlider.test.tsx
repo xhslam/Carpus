@@ -8,25 +8,24 @@ const capability: ReasoningCapability = {
 }
 
 describe('推理强度滑杆', () => {
-  test('Given 模型支持 minimal When 渲染 Then 保持最小档位并为滑杆提供中文可访问标签', () => {
+  test('Given 模型支持 minimal When 渲染 Then 标题与当前档位使用中文文案', () => {
     const html = renderToStaticMarkup(<ReasoningStrengthSlider capability={capability} thinkingLevel="minimal" onThinkingLevelChange={() => {}} />)
-    expect(html).toContain('role="slider"')
-    expect(html).toContain('right:100%')
-    expect(html).toMatch(/role="slider"[^>]*aria-label="推理强度"/)
-    expect(html).toMatch(/role="slider"[^>]*aria-valuetext="最小"/)
+    expect(html).toContain('推理强度')
+    expect(html).toContain('最小')
+    expect(html).toContain('ces-ag-effort-row')
+    expect(html).toContain('ces-inline')
   })
 
-  test('Given 模型不允许关闭且存有 off When 渲染 Then 显示有效档位而非负滑杆位置', () => {
+  test('Given 模型不允许关闭且存有 off When 渲染 Then 显示有效档位而非不受支持的档位', () => {
     const html = renderToStaticMarkup(<ReasoningStrengthSlider capability={capability} thinkingLevel="off" onThinkingLevelChange={() => {}} />)
-    expect(html).toContain('right:40%')
-    expect(html).not.toContain('NaN')
-    expect(html).toContain('aria-valuetext="高"')
+    expect(html).toContain('高')
     expect(html).not.toContain('关闭')
+    expect(html).not.toContain('NaN')
   })
 
-  test('Given 只支持一个档位 When 渲染 Then 禁用滑杆而不生成零长度范围', () => {
+  test('Given 只支持一个档位 When 渲染 Then 仍给出轨道容器供上游按锁定态渲染', () => {
     const html = renderToStaticMarkup(<ReasoningStrengthSlider capability={{ ...capability, levels: ['high'] }} thinkingLevel="high" onThinkingLevelChange={() => {}} />)
-    expect(html).toContain('aria-disabled="true"')
+    expect(html).toContain('ces-inline')
     expect(html).not.toContain('NaN')
   })
 
@@ -43,8 +42,21 @@ describe('推理强度滑杆', () => {
     const selected: string[] = []
     const html = renderToStaticMarkup(<ReasoningStrengthSlider capability={capability} thinkingLevel="max" onThinkingLevelChange={(level) => selected.push(level)} />)
     expect(selected).toEqual([])
-    expect(html).toContain('aria-valuetext="最大"')
-    expect(html).toContain('响应更快')
-    expect(html).toContain('推理更深入')
+    expect(html).toContain('最大')
+  })
+
+  test('Given Claude 模型 When 渲染 Then 标记为点阵主题且不注入自定义星云配色', () => {
+    const html = renderToStaticMarkup(<ReasoningStrengthSlider modelId="claude-sonnet-4.5" capability={capability} thinkingLevel="high" onThinkingLevelChange={() => {}} />)
+    expect(html).toContain('data-reasoning-family="claude"')
+    expect(html).toContain('data-reasoning-element="sonnet"')
+    expect(html).not.toContain('--ces-energy-bg')
+  })
+
+  test('Given DeepSeek 模型 When 渲染 Then 使用 Codex 星云结构并注入专属配色变量', () => {
+    const html = renderToStaticMarkup(<ReasoningStrengthSlider modelId="deepseek-v4-pro" capability={{ ...capability, levels: ['off', 'low', 'high'], defaultLevel: 'high' }} thinkingLevel="off" onThinkingLevelChange={() => {}} />)
+    expect(html).toContain('data-reasoning-family="codex"')
+    expect(html).toContain('data-reasoning-element="deepseek"')
+    expect(html).toContain('--ces-energy-bg')
+    expect(html).toContain('关闭')
   })
 })

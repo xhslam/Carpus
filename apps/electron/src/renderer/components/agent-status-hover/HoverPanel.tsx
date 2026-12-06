@@ -43,7 +43,9 @@ export function HoverPanel(): React.ReactElement {
 
   React.useEffect(() => {
     document.body.style.background = 'transparent'
-    return window.electronAPI.onWindowsAgentIslandPushSnapshot(setSnapshot)
+    const unsubscribe = window.electronAPI.onWindowsAgentIslandPushSnapshot(setSnapshot)
+    window.electronAPI.notifyHoverReady()
+    return unsubscribe
   }, [])
 
   const sessions = snapshot?.state.sessions ?? []

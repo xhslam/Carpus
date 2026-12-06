@@ -81,6 +81,7 @@ import { getSlackConfig } from './lib/slack-config'
 import { wechatBridge } from './lib/wechat-bridge'
 import { getWeChatConfig } from './lib/wechat-config'
 import { createQuickTaskWindow, toggleQuickTaskWindow, destroyQuickTaskWindow } from './lib/quick-task-window'
+import { shouldPrewarmDesktopWindow } from './lib/desktop-window-performance'
 import { getAgentStatusHoverWindow, destroyAgentStatusHoverWindow } from './agent-status-hover-window'
 import { handleNativeAgentIslandEvent, initAgentIslandService, disposeAgentIslandService, publishAgentIslandNow } from './lib/agent-island-service'
 import { disposeMacAgentIslandNativeHost, startMacAgentIslandNativeHost, isMacAgentIslandNativeHostReady } from './lib/mac-agent-island-native-host'
@@ -692,7 +693,10 @@ async function bootstrap(): Promise<void> {
 
   // Create system tray icon
   const hoverWin = process.platform === 'win32' ? getAgentStatusHoverWindow() : null
-  if (hoverWin) safeRun('ensureHoverWindow', () => hoverWin.ensureCreated())
+  const prewarmMode = process.env.CARPUS_PREWARM_AUX_WINDOWS
+  if (hoverWin && shouldPrewarmDesktopWindow('tray-hover', prewarmMode)) {
+    safeRun('ensureHoverWindow', () => hoverWin.ensureCreated())
+  }
 
   createTray({
     showMainWindow: showAndFocusMainWindow,
@@ -737,8 +741,10 @@ async function bootstrap(): Promise<void> {
     safeRun('initAutoUpdater', () => initAutoUpdater(mainWindow!))
   }
 
-  // 预创建快速任务窗口（隐藏状态，首次唤起秒开）
-  safeRun('createQuickTaskWindow', createQuickTaskWindow)
+  // 默认首次使用才创建；A/B 对照可以恢复启动预创建。
+  if (shouldPrewarmDesktopWindow('quick-task', prewarmMode)) {
+    safeRun('createQuickTaskWindow', createQuickTaskWindow)
+  }
   if (getSettings().voiceDictation?.enabled === true) {
     safeRun('createVoiceDictationWindow', createVoiceDictationWindow)
   }

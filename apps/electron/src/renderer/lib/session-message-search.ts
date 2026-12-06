@@ -35,7 +35,7 @@ export function createLocalSearchRecords(records: readonly LocalSearchRecordInpu
  * 调用方只应在消息结构改变或流式轮次结束时重建 records，避免 token 级的全历史扫描。
  */
 export function searchLocalSessionMessages(
-  records: readonly LocalSearchRecord[],
+  records: readonly LocalSearchRecord[] | (() => readonly LocalSearchRecord[]),
   query: string,
   maxResults = 50,
 ): SessionMessageSearchResponse {
@@ -49,7 +49,7 @@ export function searchLocalSessionMessages(
   }
 
   const results: Array<SessionMessageSearchResult & { score: number }> = []
-  for (const record of records) {
+  for (const record of typeof records === 'function' ? records() : records) {
     const match = findBestSearchMatchInNormalized(record.normalizedText, normalizedQuery)
     if (!match) continue
     const snippet = createSearchSnippet(record.text, match.matchStart, match.matchLength)

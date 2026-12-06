@@ -209,7 +209,7 @@ import {
   countArchivedAgentSessions,
   createAgentSession,
   getAgentSessionMeta,
-  getAgentSessionSDKMessages,
+  readAgentSessionSDKMessagesForDisplay,
   updateAgentSessionMeta,
   deleteAgentSession,
   moveSessionToWorkspace,
@@ -2328,6 +2328,10 @@ export function registerIpcHandlers(): void {
     async (): Promise<AgentSessionMeta[]> => listAgentSessions()
   )
 
+  ipcMain.handle(AGENT_IPC_CHANNELS.GET_SESSION, (_, sessionId: unknown): AgentSessionMeta | null =>
+    isNonEmptyString(sessionId) ? getAgentSessionMeta(sessionId) ?? null : null,
+  )
+
   // 获取未归档会话列表（侧栏 active 视图）
   ipcMain.handle(
     AGENT_IPC_CHANNELS.LIST_ACTIVE_SESSIONS,
@@ -2477,7 +2481,7 @@ export function registerIpcHandlers(): void {
   ipcMain.handle(
     AGENT_IPC_CHANNELS.GET_SDK_MESSAGES,
     async (_, id: string): Promise<SDKMessage[]> => {
-      return getAgentSessionSDKMessages(id)
+      return readAgentSessionSDKMessagesForDisplay(id)
     }
   )
 
@@ -5904,6 +5908,10 @@ export function registerIpcHandlers(): void {
       mainWindow.focus()
     }
   )
+
+  ipcMain.on(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.HOVER_READY, (event) => {
+    getAgentStatusHoverWindow().onRendererReady(event.sender.id)
+  })
 
   ipcMain.on(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.MOUSE_ENTER, () => {
     getAgentStatusHoverWindow().onHoverMouseEnter()

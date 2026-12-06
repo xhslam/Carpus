@@ -311,10 +311,6 @@ describe('Given 真实 Chromium 中的 Carpus 左侧栏', () => {
     }>(`
       const api = window.leftSidebarRegression, fixture = await api.mount();
       const controls = ['折叠所有项目','新建项目','项目菜单'].every(label => !!fixture.button(label));
-      await api.openMenu(fixture.button('新建项目'));
-      const creationControls = ['新建空白项目','从本地文件夹创建项目'].every(label => [...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent.trim() === label));
-      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await api.until(() => !document.querySelector('[role="menu"]'));
       fixture.button('展开子会话').click(); await api.until(() => fixture.row('child'));
       fixture.row('child').click(); await api.until(() => fixture.state().delegation === 'child');
       const childState = fixture.state(), child = { parent: childState.agent, selected: childState.delegation, tab: childState.workspaceTab, open: childState.workspaceOpen };
@@ -323,7 +319,7 @@ describe('Given 真实 Chromium 中的 Carpus 左侧栏', () => {
       const projectButton = [...document.querySelectorAll('button[aria-expanded]')].find(button => button.textContent.includes('第二个项目'));
       projectButton.click(); await api.until(() => !fixture.row('other')); const collapsed = projectButton.getAttribute('aria-expanded') === 'false';
       projectButton.click(); await api.until(() => fixture.row('other')); const expanded = projectButton.getAttribute('aria-expanded') === 'true';
-      fixture.root.unmount(); return { child, other, collapsed, expanded, controls: controls && creationControls };
+      fixture.root.unmount(); return { child, other, collapsed, expanded, controls };
     `)
     expect(result).toEqual({
       child: { parent: 'parent', selected: 'child', tab: 'delegation', open: true },
@@ -529,8 +525,11 @@ describe('Given 可滚动且可收起的项目分组', () => {
       fixture.button('展开项目').click();
       await api.until(() => fixture.row('scroll-test-0'));
       const restored = fixture.button('收起项目').getAttribute('aria-expanded') === 'true';
-      await api.openMenu(fixture.button('新建项目'));
-      const canCreate = [...document.querySelectorAll('[role="menuitem"]')].some(item => item.textContent.trim() === '新建空白项目');
+      const add = fixture.button('新建项目');
+      add.click();
+      await api.until(() => add.getAttribute('aria-expanded') === 'true');
+      const actions = document.getElementById(add.getAttribute('aria-controls'));
+      const canCreate = !actions.inert && actions.contains(fixture.button('新建空白项目'));
       fixture.root.unmount();
       return { fixed, collapsed, restored, canCreate };
     `)
@@ -736,32 +735,79 @@ describe('Given 参考图中的侧栏层级与账户区', () => {
     expect(result).toEqual({ name: true, local: true, initial: 'C', profileTab: 'general', settingsTab: 'general', gearIcon: true, noPlan: true })
   }, 30_000)
 
-  test('When 点击项目加号 Then 菜单位于侧栏上方且两种创建方式都能用鼠标选择', async () => {
+  test('When 点击项目加号 Then 创建图标在标题行展开且不挤动项目列表，Escape 恢复焦点', async () => {
+    const result = await renderer.run<{ closed: boolean; inline: boolean; iconsOnly: boolean; sameRow: boolean; listStaysPut: boolean; reducedMotionOrAnimated: boolean; restored: boolean }>(`
+      const api = window.leftSidebarRegression, fixture = await api.mount({ width: 200 });
+      const trigger = fixture.button('新建项目');
+      const actions = document.querySelector('[data-sidebar-project-actions]');
+      const blank = fixture.button('新建空白项目');
+      const folder = fixture.button('从本地文件夹创建项目');
+      const scroll = document.querySelector('[data-sidebar-scroll="active"]');
+      const closed = trigger.getAttribute('aria-expanded') === 'false' && actions.inert && actions.offsetWidth === 0;
+      const project = scroll.querySelector('[data-project-current]');
+      const closedScrollTop = scroll.getBoundingClientRect().top;
+      const closedProjectTop = project.getBoundingClientRect().top;
+      const triggerRect = trigger.getBoundingClientRect();
+      trigger.click();
+      await api.until(() => trigger.getAttribute('aria-expanded') === 'true');
+      const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const reducedMotionOrAnimated = reducedMotion ? getComputedStyle(actions).transitionProperty === 'none'
+        : actions.getAnimations().some(animation => animation.transitionProperty === 'grid-template-columns');
+      await Promise.all(actions.getAnimations().map(animation => animation.finished));
+      const blankRect = blank.getBoundingClientRect(), folderRect = folder.getBoundingClientRect();
+      const inline = document.getElementById(trigger.getAttribute('aria-controls')) === actions
+        && trigger.closest('[data-sidebar-projects]').contains(actions) && !document.querySelector('[role="menu"]');
+      const iconsOnly = actions.querySelectorAll('button').length === 2 && actions.textContent.trim() === ''
+        && !!blank.querySelector('svg.lucide-folder-plus') && !!folder.querySelector('svg.lucide-folder-input');
+      const titleRect = fixture.button('收起项目').getBoundingClientRect();
+      const foldRect = fixture.button('折叠所有项目').getBoundingClientRect();
+      const sameRow = blankRect.top === triggerRect.top && folderRect.top === triggerRect.top
+        && titleRect.right <= foldRect.left && foldRect.right <= blankRect.left
+        && blankRect.right <= folderRect.left && folderRect.right <= triggerRect.left
+        && trigger.getBoundingClientRect().left === triggerRect.left;
+      const listStaysPut = scroll.getBoundingClientRect().top === closedScrollTop
+        && project.getBoundingClientRect().top === closedProjectTop;
+      folder.focus();
+      if (document.activeElement !== folder) throw new Error('展开后无法聚焦文件夹创建图标');
+      folder.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await api.until(() => trigger.getAttribute('aria-expanded') === 'false' && actions.inert);
+      await Promise.all(actions.getAnimations().map(animation => animation.finished));
+      const restored = document.activeElement === trigger && actions.offsetWidth === 0
+        && scroll.getBoundingClientRect().top === closedScrollTop;
+      fixture.root.unmount(); return { closed, inline, iconsOnly, sameRow, listStaysPut, reducedMotionOrAnimated, restored };
+    `)
+    expect(result).toEqual({ closed: true, inline: true, iconsOnly: true, sameRow: true, listStaysPut: true, reducedMotionOrAnimated: true, restored: true })
+  }, 30_000)
+
+  test('When 点击展开后的创建图标 Then 保留空白项目输入和文件夹选择流程', async () => {
     const result = await renderer.run<{ blank: boolean; focused: boolean; folder: boolean; calls: unknown[] }>(`
       const api = window.leftSidebarRegression;
-      const hit = node => {
-        const rect = node.getBoundingClientRect();
-        const target = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
-        if (!target || !node.contains(target)) throw new Error('点击被遮挡：' + node.textContent + ' / ' + target?.className);
-        return target;
+      const hit = async node => {
+        const atCenter = () => {
+          const rect = node.getBoundingClientRect();
+          return document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        };
+        if (!node.contains(atCenter())) {
+          await api.until(() => node.contains(atCenter())).catch(error => {
+            throw new Error('点击被遮挡：' + node.getAttribute('aria-label') + ' / ' + error.message);
+          });
+        }
+        return atCenter();
       };
       const mouse = (target, type) => target.dispatchEvent(new PointerEvent(type, {
         bubbles: true, cancelable: true, pointerType: 'mouse', isPrimary: true, button: 0,
       }));
       const chooseProject = async (fixture, label) => {
-        const trigger = hit(fixture.button('新建项目'));
-        mouse(trigger, 'pointerdown'); mouse(trigger, 'pointerup');
-        await api.until(() => document.querySelector('[data-radix-popper-content-wrapper] [role="menu"]'));
-        const menu = document.querySelector('[role="menu"]');
-        const wrapper = menu.closest('[data-radix-popper-content-wrapper]');
-        const sidebar = document.querySelector('[data-sidebar-transition]');
-        const above = Number(getComputedStyle(wrapper).zIndex) > Number(getComputedStyle(sidebar).zIndex);
-        if (!above) throw new Error('项目菜单层级 ' + getComputedStyle(wrapper).zIndex + ' 不高于侧栏 ' + getComputedStyle(sidebar).zIndex);
-        const item = [...menu.querySelectorAll('[role="menuitem"]')].find(node => node.textContent.trim() === label);
-        await api.until(() => item.getBoundingClientRect().width > 0 && item.contains(document.elementFromPoint(item.getBoundingClientRect().x + 30, item.getBoundingClientRect().y + item.getBoundingClientRect().height / 2)));
-        const target = hit(item);
-        mouse(target, 'pointerdown'); mouse(target, 'pointerup'); target.click();
-        await api.until(() => !document.querySelector('[role="menu"]'));
+        const button = fixture.button('新建项目');
+        const trigger = await hit(button);
+        mouse(trigger, 'pointerdown'); mouse(trigger, 'pointerup'); trigger.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+        await api.until(() => button.getAttribute('aria-expanded') === 'true');
+        const actions = document.getElementById(button.getAttribute('aria-controls'));
+        await Promise.all(actions.getAnimations().map(animation => animation.finished));
+        const item = fixture.button(label);
+        const target = await hit(item);
+        mouse(target, 'pointerdown'); mouse(target, 'pointerup'); target.dispatchEvent(new MouseEvent('click', { bubbles: true, button: 0 }));
+        await api.until(() => button.getAttribute('aria-expanded') === 'false' && actions.inert);
       };
       const blankFixture = await api.mount();
       await chooseProject(blankFixture, '新建空白项目');

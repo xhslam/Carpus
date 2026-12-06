@@ -78,8 +78,7 @@ export function QuickTaskApp(): React.ReactElement {
   // 监听主进程的聚焦通知（窗口每次显示时）
   useEffect(() => {
     const cleanup = window.electronAPI.onQuickTaskFocus(() => {
-      setText('')
-      setAttachments([])
+      // 临时切到别的应用或打开附件对话框，不清空未提交任务。
       focusInput()
       loadModelInfo()
     })

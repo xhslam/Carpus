@@ -30,23 +30,7 @@ export const PIERRE_DIFF_CSS = `
     --diffs-scrollbar-thumb-hover: light-dark(hsl(var(--muted-foreground) / 0.8), hsl(var(--muted-foreground) / 0.35));
   }
   [data-line] span { color: hsl(var(--foreground)) !important; background-color: transparent !important; }
-  [data-code]::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
-  }
-  [data-code]::-webkit-scrollbar-track {
-    background: transparent;
-  }
-  [data-code]::-webkit-scrollbar-thumb {
-    background: var(--diffs-scrollbar-thumb);
-    border-radius: 3px;
-  }
-  [data-code]::-webkit-scrollbar-thumb:hover {
-    background: var(--diffs-scrollbar-thumb-hover);
-  }
-  [data-code]::-webkit-scrollbar-corner {
-    background: transparent;
-  }
+  [data-code] { scrollbar-width: none; }
   [data-separator=line-info],
   [data-separator=line-info] [data-separator-wrapper],
   [data-separator=line-info] [data-separator-content],
@@ -133,20 +117,19 @@ export function createPierreFileCSS(lineNumberStart: number, maxLineNumber: numb
   const safeMax = Number.isFinite(maxLineNumber) ? Math.max(safeStart, Math.floor(maxLineNumber)) : safeStart
   const minWidth = `${Math.max(3, String(safeMax).length)}ch`
 
-  if (safeStart === 1) {
-    return `
-      ${PIERRE_FILE_CSS}
-      :root, :host {
-        --diffs-min-number-column-width: ${minWidth};
-      }
-    `
-  }
-
-  return `
+  // 公用的文件预览样式也用于改动面板；仅在 Read 工具里隐藏 Shadow DOM 的滚动条。
+  const readToolCSS = `
     ${PIERRE_FILE_CSS}
+    [data-code] { scrollbar-width: none; }
     :root, :host {
       --diffs-min-number-column-width: ${minWidth};
     }
+  `
+
+  if (safeStart === 1) return readToolCSS
+
+  return `
+    ${readToolCSS}
     [data-gutter] {
       counter-reset: carpus-read-line ${safeStart - 1};
     }

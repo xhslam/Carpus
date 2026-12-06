@@ -91,6 +91,11 @@ export interface AgentStreamState {
    */
   backgroundWaiting?: boolean
   model?: string
+  /**
+   * 主进程/SDK 确认的本轮实际模型 ID。
+   * 与用户所选 `model` 不一致时 UI 必须给出可见提示，不能静默显示所选模型。
+   */
+  resolvedModel?: string
   /** 当前输入 token 数（上下文使用量） */
   inputTokens?: number
   /** 输出 token 数 */
@@ -1443,9 +1448,9 @@ export function applyAgentEvent(
     }
 
     case 'model_resolved':
-      // 不用 SDK 返回的实际模型名覆盖，保持用户选择的 modelId
-      // 以确保 resolveModelDisplayName 能匹配到渠道配置的显示名
-      return prev
+      // 不覆盖用户选择的 model（显示名依赖它），但必须记录 SDK 确认的实际模型，
+      // 供 UI 在与所选模型不一致时给出可见提示；运行中切换模型也会再次触发本事件。
+      return { ...prev, resolvedModel: event.model }
 
     case 'retrying': {
       if (!isRetryEventForCurrentStream(prev, event)) return prev
@@ -1634,38 +1639,9 @@ export function clearAgentStreamError(
  */
 export const agentMessageRefreshAtom = atom<Map<string, number>>(new Map())
 
-/**
- * 持久化 SDKMessage 的内存缓存 Map — 以 sessionId 为 key
- * 用于消除「切换会话时先清空 → 等待 IPC 全量读盘」的可见空窗：
- * 命中缓存可立即填充消息区，IPC 返回后再覆盖为最新数据。
- *
- * 内存安全：缓存条目随会话数增长会无限膨胀（长会话的消息数组很大），
- * 因此通过 setSessionMessagesCache 做 LRU 淘汰，仅保留最近访问的
- * AGENT_MSG_CACHE_MAX 个会话；会话删除时也需主动剔除对应条目。
- */
-export const AGENT_MSG_CACHE_MAX = 20
+/** 完整持久化快照，仅用于加快切回；缓存预算不限制当前视图。 */
 export const agentSDKMessagesCacheAtom = atom<Map<string, SDKMessage[]>>(new Map())
-
-/**
- * 写入会话消息缓存并执行 LRU 淘汰。
- * 利用 JS Map 的插入顺序：删除已存在的 key 再重新 set，使其移到「最新」位置；
- * 超出上限时从头部（最旧）删除，直到回到上限内。返回新的 Map（不可变更新）。
- */
-export function setSessionMessagesCache(
-  prev: Map<string, SDKMessage[]>,
-  sessionId: string,
-  messages: SDKMessage[],
-): Map<string, SDKMessage[]> {
-  const next = new Map(prev)
-  next.delete(sessionId)
-  next.set(sessionId, messages)
-  while (next.size > AGENT_MSG_CACHE_MAX) {
-    const oldest = next.keys().next().value
-    if (oldest === undefined) break
-    next.delete(oldest)
-  }
-  return next
-}
+export { setSessionMessagesCache } from '@/lib/session-message-cache'
 
 /** 当前 Agent 会话的错误消息（派生只读原子） */
 export const currentAgentErrorAtom = atom<string | null>((get) => {

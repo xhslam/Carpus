@@ -359,7 +359,7 @@ export const DiffChangesList = React.memo(function DiffChangesList({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
-      <div ref={scrollContainerRef} data-testid="diff-changes-scroll" className="min-h-0 flex-1 overflow-y-auto">
+      <div ref={scrollContainerRef} data-testid="diff-changes-scroll" className="min-h-0 flex-1 overflow-y-auto scrollbar-none">
       {/* Worktree 分支选择器仅作用于 Git 改动。 */}
       {shouldShowWorktreeSelector && (
         <WorktreeSelector

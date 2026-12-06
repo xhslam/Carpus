@@ -1,6 +1,6 @@
 {
   "name": "@carpus/electron",
-  "version": "0.19.330",
+  "version": "0.19.341",
   "description": "Carpus，为专业用户设计的 Agent",
   "main": "dist/main.cjs",
   "author": {

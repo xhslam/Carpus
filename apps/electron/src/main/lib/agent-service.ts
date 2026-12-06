@@ -55,7 +55,7 @@ import { sendAgentStreamComplete } from './agent-completion-payload'
 import { AgentStreamForwarder } from './agent-stream-forwarder'
 import { AgentStreamRouteRegistry } from './agent-stream-route-registry'
 import { AgentQueueCoordinator } from './agent-queue-coordinator'
-import { isStaleActiveQueueError } from './agent-queue-routing'
+import { isModelSwitchFailedQueueError, isStaleActiveQueueError } from './agent-queue-routing'
 import { shouldStopBeforeAgentRun } from './agent-stop-policy'
 import { markAgentSendOutboxRunFailed } from './agent-send-outbox-service'
 
@@ -190,6 +190,11 @@ const agentQueueCoordinator = new AgentQueueCoordinator({
     if (!webContents.isDestroyed()) webContents.send(AGENT_IPC_CHANNELS.QUEUED_MESSAGE_STATUS, status)
   },
   reserveRunGeneration: (sessionId) => orchestrator.reserveRunGeneration(sessionId),
+  // 排队期间用户可能已切换模型；派发时以会话当前选择为准，避免「停止后切模型」仍跑旧模型。
+  resolveLatestSelection: (sessionId) => {
+    const meta = getAgentSessionMeta(sessionId)
+    return meta ? { channelId: meta.channelId, modelId: meta.modelId } : undefined
+  },
 })
 
 /**
@@ -760,6 +765,7 @@ export async function queueAgentMessage(
     input.mentionedSessionIds,
     input.mentionedTodoIds,
     input.mentionedCalendarEventIds,
+    input.modelId,
   )
 }
 
@@ -777,6 +783,8 @@ export async function submitOrEnqueueAgentMessage(
   const filePreviewContext = browserController.getFilePreviewContext(input.sessionId)
   rebindWebContents(input.sessionId, webContents)
 
+  let modelSwitch: AgentSubmitOrEnqueueResult['modelSwitch']
+
   if (input.dispatch === 'now' && orchestrator.isActive(input.sessionId)) {
     try {
       await queueAgentMessage({
@@ -791,18 +799,33 @@ export async function submitOrEnqueueAgentMessage(
         mentionedSessionIds: input.mentionedSessionIds,
         mentionedTodoIds: input.mentionedTodoIds,
         mentionedCalendarEventIds: input.mentionedCalendarEventIds,
+        modelId: input.modelId,
       }, webContents, filePreviewContext)
-      return { disposition: 'injected' }
+      // 注入成功即代表运行中的 Agent 已按目标模型处理本条消息（含目标与当前一致的情况）。
+      return { disposition: 'injected', ...(input.modelId ? { modelSwitch: 'switched' as const } : {}) }
     } catch (error) {
       // Pi Utility 在 query 结束、renderer 尚未收到 STREAM_COMPLETE 的窗口会拒绝注入。
       // 该消息尚未被 SDK 接受，安全地降级到主进程队列，而非向用户暴露瞬态错误。
-      if (!isStaleActiveQueueError(error)) throw error
-      console.warn(`[Agent 服务] 活跃通道已结束，转入 deferred queue: sessionId=${input.sessionId}`)
+      if (isModelSwitchFailedQueueError(error)) {
+        // 运行中换不了模型（例如跨渠道或目标模型不可用）：绝不静默沿用旧模型，
+        // 交给 deferred queue，等本轮结束后用新模型起新 run。
+        console.warn(`[Agent 服务] 运行中切换模型失败，转入 deferred queue 以新模型重跑: sessionId=${input.sessionId}`)
+        modelSwitch = 'deferred'
+      } else if (!isStaleActiveQueueError(error)) {
+        throw error
+      } else {
+        console.warn(`[Agent 服务] 活跃通道已结束，转入 deferred queue: sessionId=${input.sessionId}`)
+      }
     }
   }
 
   const disposition = agentQueueCoordinator.enqueue(input, filePreviewContext)
-  return { disposition: disposition === 'started' ? 'started' : 'queued' }
+  // 队列立刻起新 run 时新模型已经生效；仍在等待才需要提示用户本轮结束后重跑。
+  if (modelSwitch === 'deferred' && disposition === 'started') modelSwitch = 'switched'
+  return {
+    disposition: disposition === 'started' ? 'started' : 'queued',
+    ...(modelSwitch ? { modelSwitch } : {}),
+  }
 }
 
 /** 兼容旧调用：仅将消息追加到主进程 deferred queue。 */

@@ -4,6 +4,7 @@
 @import "./panels.css";
 @import "./edge-fades.css";
 @import "./micro-interactions.css";
+@import "../components/agent/effort/effort-track.css";
 @import "./on-demand-panel.css";
 
 @tailwind base;
@@ -1806,6 +1807,19 @@ body {
 }
 .carpus-sidebar .carpus-sidebar-section-heading > button {
   padding-inline: 0 4px;
+}
+.carpus-sidebar-project-create-actions {
+  display: grid;
+  grid-template-columns: 0fr;
+  opacity: 0;
+  transition: grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease-out;
+}
+.carpus-sidebar-project-create-actions[data-state="open"] {
+  grid-template-columns: 1fr;
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .carpus-sidebar-project-create-actions { transition: none; }
 }
 .carpus-sidebar .carpus-sidebar-pinned-root {
   padding-inline: var(--sidebar-icon-inset) 8px;

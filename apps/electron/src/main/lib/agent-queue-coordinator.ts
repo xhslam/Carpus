@@ -23,6 +23,11 @@ export interface AgentQueueCoordinatorOptions {
   sendStarted: (webContents: WebContents, status: AgentQueuedMessageStatus) => void
   /** 运行身份由生命周期所有者分配，队列只负责调度。 */
   reserveRunGeneration: (sessionId: string) => number
+  /**
+   * 派发时读取会话当前选择的渠道/模型。
+   * 排队期间用户可能已切换模型；沿用入队快照会让「停止后切模型」仍然跑旧模型。
+   */
+  resolveLatestSelection?: (sessionId: string) => { channelId?: string; modelId?: string } | undefined
 }
 
 /** 主进程持有 deferred queue；renderer 只保留展示投影。 */
@@ -163,8 +168,22 @@ export class AgentQueueCoordinator {
         startedAt,
         runGeneration,
       })
+      // 用户消息以会话当前选择为准；自动化/委派等非用户触发保持入队快照不变。
+      const isUserTriggered = !entry.input.triggeredBy || entry.input.triggeredBy === 'user'
+      const latest = isUserTriggered ? this.options.resolveLatestSelection?.(sessionId) : undefined
+      const dispatchInput: DispatchedQueueRunInput = {
+        ...entry.input,
+        ...(latest?.channelId ? { channelId: latest.channelId } : {}),
+        ...(latest?.modelId ? { modelId: latest.modelId } : {}),
+        startedAt,
+        runGeneration,
+        userMessageUuid: messageId,
+      }
+      if (latest?.modelId && latest.modelId !== entry.input.modelId) {
+        console.log(`[Agent 队列] 派发前采用会话最新模型: ${entry.input.modelId ?? '未指定'} -> ${latest.modelId} (sessionId=${sessionId})`)
+      }
       void Promise.resolve()
-        .then(() => this.options.startRun({ ...entry.input, startedAt, runGeneration, userMessageUuid: messageId }, webContents, entry.filePreviewContext))
+        .then(() => this.options.startRun(dispatchInput, webContents, entry.filePreviewContext))
         .then(
           () => this.finishDispatch(sessionId, messageId),
           () => this.finishDispatch(sessionId, messageId),

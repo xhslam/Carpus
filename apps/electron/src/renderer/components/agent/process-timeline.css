@@ -86,6 +86,11 @@
 .process-trace-reveal[data-open='true'] { grid-template-rows: 1fr; opacity: 1; }
 .process-trace-clip { overflow: hidden; min-height: 0; }
 .process-trace-reveal .process-timeline-details { margin: 4px 0 16px 24px; padding: 12px; border-radius: 12px; background: hsl(var(--foreground) / .035); box-shadow: inset 0 0 0 1px hsl(var(--foreground) / .055), 0 2px 4px hsl(var(--foreground) / .025); color: var(--process-main); line-height: 1.6; max-height: 280px; overflow: auto; }
+/* 工具输出的外层详情与内部预览仍可滚动，只隐藏原生滚动条。 */
+.process-timeline-details,
+.process-timeline-details :where(.overflow-auto, .overflow-x-auto, .overflow-y-auto) {
+  scrollbar-width: none;
+}
 .process-timeline-details pre { margin: 0; }
 .process-timeline-log { transition: opacity 240ms ease; }
 .process-live-action-text { animation: process-trace-label-in 240ms ease both; }

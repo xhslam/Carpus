@@ -2480,6 +2480,7 @@ export class AgentOrchestrator {
     mentionedSessionIds?: string[],
     mentionedTodoIds?: string[],
     mentionedCalendarEventIds?: string[],
+    modelId?: string,
   ): Promise<string> {
     if (!this.activeSessions.has(sessionId)) {
       throw new Error(`[Agent 编排] 会话未运行，无法追加消息: ${sessionId}`)
@@ -2548,12 +2549,16 @@ export class AgentOrchestrator {
     }
 
     try {
+      // 注入路径必须尊重用户刚刚切换的模型：显式入参优先，其次回退到会话元数据里的最新选择。
+      // 两者都缺失时不传，由适配器沿用当前运行模型。
+      const requestedModelId = modelId || meta?.modelId
       await this.adapter.sendQueuedMessage(sessionId, sdkMessage, {
         contextRefs: referenceSnapshot,
         ...(opts?.interrupt ? { interrupt: true } : {}),
         ...(mentionedSkills?.length ? { skillMentions: mentionedSkills } : {}),
+        ...(requestedModelId ? { modelId: requestedModelId } : {}),
       })
-      console.log(`[Agent 编排] 追加消息已注入: sessionId=${sessionId}, uuid=${uuid}, interrupt=${!!opts?.interrupt}`)
+      console.log(`[Agent 编排] 追加消息已注入: sessionId=${sessionId}, uuid=${uuid}, interrupt=${!!opts?.interrupt}, modelId=${requestedModelId ?? '沿用当前'}`)
 
       // 立即持久化到 JSONL — 仅存原始文本，不含 prompt 工程块（与 sendMessage 路径一致）
       const persistMsg: SDKMessage = {

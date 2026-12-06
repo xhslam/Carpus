@@ -498,6 +498,7 @@ export interface ElectronAPI extends DesignWorkbenchAPI {
 
   /** 获取 Agent 会话列表 */
   listAgentSessions: () => Promise<AgentSessionMeta[]>
+  getAgentSession: (sessionId: string) => Promise<AgentSessionMeta | null>
 
   /** 获取未归档会话列表，供左侧 active 视图使用 */
   listActiveAgentSessions: () => Promise<AgentSessionMeta[]>
@@ -1288,6 +1289,7 @@ export interface ElectronAPI extends DesignWorkbenchAPI {
   /** Windows: 悬停窗点击跳转到指定会话 */
   openAgentIslandSession: (sessionId: string, title: string) => Promise<void>
   /** Windows: 悬停窗鼠标进入/离开通知主进程 */
+  notifyHoverReady: () => void
   hoverMouseEnter: () => void
   hoverMouseLeave: () => void
 }
@@ -1761,6 +1763,8 @@ const electronAPI: ElectronAPI = {
   listAgentSessions: () => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_SESSIONS)
   },
+
+  getAgentSession: (sessionId: string) => ipcRenderer.invoke(AGENT_IPC_CHANNELS.GET_SESSION, sessionId),
 
   listActiveAgentSessions: () => {
     return ipcRenderer.invoke(AGENT_IPC_CHANNELS.LIST_ACTIVE_SESSIONS)
@@ -2989,6 +2993,7 @@ const electronAPI: ElectronAPI = {
   openAgentIslandSession: (sessionId: string, title: string) => {
     return ipcRenderer.invoke(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.OPEN_SESSION, sessionId, title)
   },
+  notifyHoverReady: () => { ipcRenderer.send(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.HOVER_READY) },
   hoverMouseEnter: () => { ipcRenderer.send(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.MOUSE_ENTER) },
   hoverMouseLeave: () => { ipcRenderer.send(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.MOUSE_LEAVE) },
 }

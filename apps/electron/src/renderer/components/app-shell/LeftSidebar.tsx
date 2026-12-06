@@ -148,6 +148,7 @@ import {
 import type { AgentSessionMeta, AgentWorkspace, WorkspaceCapabilities } from '@carpus/shared'
 import { FadeTitle } from '@/components/ui/fade-title'
 import { DisclosureChevron } from '@/components/ui/disclosure-chevron'
+import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible'
 
 function formatAutomationCount(count: number): string {
   return count > 99 ? '99+' : String(count)
@@ -653,7 +654,10 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
   const [dragProjectId, setDragProjectId] = React.useState<string | null>(null)
   const [projectDropIndicator, setProjectDropIndicator] = React.useState<{ id: string; position: 'before' | 'after' } | null>(null)
   const [automationGroupOrder, setAutomationGroupOrder] = useAtom(automationGroupOrderAtom)
-  /** 新建项目输入状态 */
+  /** 新建项目入口与输入状态 */
+  const [projectActionsOpen, setProjectActionsOpen] = React.useState(false)
+  const projectActionsId = React.useId()
+  const projectActionsTriggerRef = React.useRef<HTMLButtonElement>(null)
   const [creatingProject, setCreatingProject] = React.useState(false)
   const [newProjectName, setNewProjectName] = React.useState('')
   const newProjectInputRef = React.useRef<HTMLInputElement>(null)
@@ -2793,7 +2797,19 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
       </nav>
 
       {viewMode === 'active' && (
-      <div data-sidebar-projects="" className="shrink-0 pt-3">
+      <Collapsible
+        data-sidebar-projects=""
+        className="shrink-0 pt-3"
+        open={projectActionsOpen}
+        onOpenChange={setProjectActionsOpen}
+        onKeyDown={(event) => {
+          if (!projectActionsOpen || event.key !== 'Escape') return
+          event.preventDefault()
+          event.stopPropagation()
+          projectActionsTriggerRef.current?.focus()
+          setProjectActionsOpen(false)
+        }}
+      >
         <SidebarGroupHeading
           label="项目"
           collapsed={projectsSectionCollapsed}
@@ -2814,37 +2830,63 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
             </TooltipTrigger>
             <TooltipContent side="top">折叠所有项目</TooltipContent>
           </Tooltip>
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <button
-                data-icon-button="true"
-                type="button"
-                aria-label="新建项目"
-                className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground titlebar-no-drag"
-              >
-                <Plus size={16} strokeWidth={1.6} />
-              </button>
-            </DropdownMenuTrigger>
-            {/* 菜单挂载在侧栏外，层级必须高于 SidebarTransition 的 z-[60]。 */}
-            <DropdownMenuContent
-              align="end"
-              className="z-[70] w-48"
-              onCloseAutoFocus={(event) => {
-                if (newProjectInputRef.current) event.preventDefault()
-              }}
+          {/* 加号固定在最右侧，展开后的操作在 Tab 顺序中紧随其后。 */}
+          <div className="flex flex-row-reverse items-center">
+            <CollapsibleTrigger
+              ref={projectActionsTriggerRef}
+              data-icon-button="true"
+              aria-label="新建项目"
+              aria-controls={projectActionsId}
+              className="flex size-7 items-center justify-center rounded-md text-foreground/55 transition-colors hover:bg-foreground/[0.06] hover:text-foreground data-[state=open]:bg-foreground/[0.06] data-[state=open]:text-foreground titlebar-no-drag"
             >
-              <DropdownMenuItem onSelect={handleStartCreateProject}>
-                <FolderPlus size={15} aria-label="新建空白项目" />
-                <span>新建空白项目</span>
-              </DropdownMenuItem>
-              <DropdownMenuItem onSelect={() => void handleCreateProjectFromFolder()}>
-                <FolderInput size={15} aria-label="从本地文件夹创建项目" />
-                <span>从本地文件夹创建项目</span>
-              </DropdownMenuItem>
-            </DropdownMenuContent>
-          </DropdownMenu>
+              <Plus
+                size={16}
+                strokeWidth={1.6}
+                aria-hidden="true"
+                data-icon-motion="none"
+                className={cn('transition-transform duration-200 motion-reduce:transition-none', projectActionsOpen && 'rotate-45')}
+              />
+            </CollapsibleTrigger>
+            <div
+              id={projectActionsId}
+              ref={(node) => { if (node) node.inert = !projectActionsOpen }}
+              data-sidebar-project-actions=""
+              data-state={projectActionsOpen ? 'open' : 'closed'}
+              className="carpus-sidebar-project-create-actions"
+            >
+              <div className="flex min-w-0 justify-end overflow-hidden">
+                <div className="flex shrink-0 items-center gap-0.5 pr-0.5">
+                  <button
+                    data-icon-button="true"
+                    type="button"
+                    aria-label="新建空白项目"
+                    className="flex size-7 items-center justify-center rounded-md text-primary hover:bg-primary/10 outline-none focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 titlebar-no-drag"
+                    onClick={() => {
+                      setProjectActionsOpen(false)
+                      handleStartCreateProject()
+                    }}
+                  >
+                    <FolderPlus size={16} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                  <button
+                    data-icon-button="true"
+                    type="button"
+                    aria-label="从本地文件夹创建项目"
+                    className="flex size-7 items-center justify-center rounded-md text-foreground/70 hover:bg-foreground/[0.06] hover:text-foreground outline-none focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-2 titlebar-no-drag"
+                    onClick={() => {
+                      projectActionsTriggerRef.current?.focus()
+                      setProjectActionsOpen(false)
+                      void handleCreateProjectFromFolder()
+                    }}
+                  >
+                    <FolderInput size={16} strokeWidth={1.6} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </SidebarGroupHeading>
-      </div>
+      </Collapsible>
       )}
 
       {viewMode === 'active' && creatingProject && (

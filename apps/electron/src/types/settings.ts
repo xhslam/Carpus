@@ -625,6 +625,7 @@ export const WINDOWS_AGENT_ISLAND_IPC_CHANNELS = {
   OPEN_SESSION: 'windows-agent-island:open-session',
   /** 主进程 → 渲染进程（悬停窗）：推送全量 snapshot */
   PUSH_SNAPSHOT: 'windows-agent-island:push-snapshot',
+  HOVER_READY: 'windows-agent-island:hover-ready',
   /** 渲染进程（悬停窗）→ 主进程：鼠标进入气泡区域 */
   MOUSE_ENTER: 'windows-agent-island:mouse-enter',
   /** 渲染进程（悬停窗）→ 主进程：鼠标离开气泡区域 */

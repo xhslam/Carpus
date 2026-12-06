@@ -3,12 +3,14 @@ import { join } from 'node:path'
 import { WINDOWS_AGENT_ISLAND_IPC_CHANNELS } from '../types'
 import type { NativeAgentIslandSnapshot } from '@carpus/shared'
 import { calculateHoverWindowBounds } from './agent-status-hover-bounds'
+import { shouldPrewarmDesktopWindow } from './lib/desktop-window-performance'
 
 const HOVER_WINDOW_WIDTH = 320
 
 const SHOW_DELAY_MS = 300
 const TRAY_LEAVE_GRACE_MS = 1500
 const HOVER_LEAVE_HIDE_MS = 300
+const HIDDEN_IDLE_MS = 30_000
 
 const HEADER_HEIGHT = 50
 const ROW_HEIGHT = 72
@@ -26,6 +28,9 @@ export class AgentStatusHoverWindow {
   private win: BrowserWindow | null = null
   private showTimer: ReturnType<typeof setTimeout> | null = null
   private hideTimer: ReturnType<typeof setTimeout> | null = null
+  private idleTimer: ReturnType<typeof setTimeout> | null = null
+  private pendingBounds: Electron.Rectangle | null = null
+  private rendererReady = false
   private latestSnapshot: NativeAgentIslandSnapshot | null = null
   private currentHeight = EMPTY_HEIGHT
   private hoverActive = false
@@ -57,21 +62,34 @@ export class AgentStatusHoverWindow {
       },
     })
 
-    this.win.on('closed', () => {
+    const win = this.win
+    win.on('closed', () => {
+      if (this.win !== win) return
       this.win = null
+      this.rendererReady = false
+      this.pendingBounds = null
+      this.hoverActive = false
+      this.clearHideTimer()
+      this.clearIdleTimer()
     })
-
-    this.win.on('blur', () => {
-      this.scheduleHide()
+    win.on('blur', () => this.scheduleHide())
+    win.webContents.on('did-start-loading', () => { this.rendererReady = false })
+    const load = app.isPackaged
+      ? win.loadFile(join(__dirname, 'renderer', 'index.html'), { query: { window: 'agent-status-hover' } })
+      : win.loadURL('http://127.0.0.1:5173?window=agent-status-hover')
+    void load.catch((error) => {
+      if (win.isDestroyed()) return
+      console.error('[托盘悬浮窗] 加载失败:', error)
+      win.destroy()
     })
+  }
 
-    if (app.isPackaged) {
-      this.win.loadFile(join(__dirname, 'renderer', 'index.html'), {
-        query: { window: 'agent-status-hover' },
-      })
-    } else {
-      this.win.loadURL('http://127.0.0.1:5173?window=agent-status-hover')
-    }
+  onRendererReady(senderId: number): void {
+    if (!this.win || this.win.isDestroyed() || this.win.webContents.id !== senderId) return
+    this.rendererReady = true
+    if (this.pendingBounds) this.show(this.pendingBounds)
+    else if (this.win.isVisible()) this.pushSnapshot()
+    else this.scheduleIdleRelease()
   }
 
   onTrayMouseEnter(bounds: Electron.Rectangle): void {
@@ -96,6 +114,10 @@ export class AgentStatusHoverWindow {
       return
     }
 
+    if (this.pendingBounds) {
+      this.pendingBounds = bounds
+      return
+    }
     if (!this.showTimer) {
       this.showTimer = setTimeout(() => {
         this.showTimer = null
@@ -107,6 +129,7 @@ export class AgentStatusHoverWindow {
   onTrayMouseLeave(): void {
     if (this.hoverActive) return
     this.clearShowTimer()
+    this.pendingBounds = null
     this.scheduleHide(TRAY_LEAVE_GRACE_MS)
   }
 
@@ -128,13 +151,15 @@ export class AgentStatusHoverWindow {
         return
       }
       this.resizeToFit(snapshot.state.sessions.length)
-      this.win.webContents.send(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.PUSH_SNAPSHOT, snapshot)
+      this.pushSnapshot()
     }
   }
 
   dispose(): void {
     this.clearShowTimer()
     this.clearHideTimer()
+    this.clearIdleTimer()
+    this.pendingBounds = null
     if (this.win && !this.win.isDestroyed()) {
       this.win.destroy()
     }
@@ -142,8 +167,18 @@ export class AgentStatusHoverWindow {
   }
 
   private show(bounds: Electron.Rectangle): void {
-    if (!this.latestSnapshot || this.latestSnapshot.state.sessions.length === 0) return
+    this.pendingBounds = null
+    if (!this.latestSnapshot || this.latestSnapshot.state.sessions.length === 0) {
+      this.scheduleIdleRelease()
+      return
+    }
+    this.clearIdleTimer()
+    this.ensureCreated()
     if (!this.win || this.win.isDestroyed()) return
+    if (!this.rendererReady) {
+      this.pendingBounds = bounds
+      return
+    }
 
     this.lastTrayBounds = bounds
     this.resizeToFit(this.latestSnapshot.state.sessions.length)
@@ -160,9 +195,26 @@ export class AgentStatusHoverWindow {
 
   private hide(): void {
     this.hoverActive = false
+    this.pendingBounds = null
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
+      this.scheduleIdleRelease()
     }
+  }
+
+  private scheduleIdleRelease(): void {
+    const win = this.win
+    if (this.idleTimer || !win || win.isDestroyed() || win.isVisible()
+      || shouldPrewarmDesktopWindow('tray-hover', process.env.CARPUS_PREWARM_AUX_WINDOWS)) return
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null
+      if (this.win === win && !win.isDestroyed() && !win.isVisible() && !this.pendingBounds) win.destroy()
+    }, HIDDEN_IDLE_MS)
+  }
+
+  private clearIdleTimer(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
   }
 
   private scheduleHide(delay = HOVER_LEAVE_HIDE_MS): void {
@@ -192,13 +244,7 @@ export class AgentStatusHoverWindow {
   }
 
   private pushSnapshot(): void {
-    if (!this.win || this.win.isDestroyed() || !this.latestSnapshot) return
-    if (this.win.webContents.isLoading()) {
-      this.win.webContents.once('did-finish-load', () => {
-        if (this.latestSnapshot) this.pushSnapshot()
-      })
-      return
-    }
+    if (!this.win || this.win.isDestroyed() || !this.latestSnapshot || !this.rendererReady) return
     this.win.webContents.send(WINDOWS_AGENT_ISLAND_IPC_CHANNELS.PUSH_SNAPSHOT, this.latestSnapshot)
   }
 

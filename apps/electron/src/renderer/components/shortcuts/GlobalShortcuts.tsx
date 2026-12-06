@@ -49,7 +49,7 @@ import {
   updateShortcutOverrides,
 } from '@/lib/shortcut-registry'
 import { getFileParentPath } from '@/lib/file-utils'
-import { isDelegationObservationVisible } from '@/lib/agent-session-list'
+import { isDelegationObservationVisible, upsertAgentSession } from '@/lib/agent-session-list'
 import { getLastInteractedStopTarget, resolveStopGenerationTarget } from '@/lib/stop-generation-target'
 import { CLOSE_ACTIVE_RIGHT_WORKSPACE_TAB_EVENT } from '@/lib/right-workspace-events'
 import {
@@ -402,13 +402,17 @@ export function GlobalShortcuts(): null {
   // ===== 菜单栏 → 打开 / 创建会话 =====
 
   useEffect(() => {
+    let latestRequest = 0
     const cleanupOpen = window.electronAPI.onTrayOpenAgentSession(async (data) => {
+      const request = ++latestRequest
       try {
-        const sessions = await window.electronAPI.listAgentSessions()
-        const session = sessions.find((item) => item.id === data.sessionId)
-        if (!session) return
+        const fetched = await window.electronAPI.getAgentSession(data.sessionId)
+        if (!fetched || request !== latestRequest) return
 
-        store.set(agentSessionsAtom, sessions)
+        const previous = store.get(agentSessionsAtom)
+        const cached = previous.find((item) => item.id === fetched.id)
+        const session = cached && cached.updatedAt > fetched.updatedAt ? cached : fetched
+        if (session !== cached) store.set(agentSessionsAtom, upsertAgentSession(previous, session))
 
         store.set(activeViewAtom, 'conversations')
         store.set(currentAgentSessionIdAtom, session.id)
@@ -434,11 +438,13 @@ export function GlobalShortcuts(): null {
     })
 
     const cleanupCreate = window.electronAPI.onTrayCreateSession(async () => {
+      latestRequest++
       store.set(activeViewAtom, 'conversations')
       await createAgent()
     })
 
     return () => {
+      latestRequest++
       cleanupOpen()
       cleanupCreate()
     }

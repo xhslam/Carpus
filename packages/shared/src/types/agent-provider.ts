@@ -24,6 +24,12 @@ export interface SendQueuedMessageOptions {
   interrupt?: boolean
   /** 当前用户输入显式引用的 Skill name（兼容历史 slug 已在编排层归一化） */
   skillMentions?: string[]
+  /**
+   * 注入前要把运行中 Agent 切换到的模型 ID。
+   * 仅支持同一渠道内切换；目标模型不可用或鉴权失败时必须拒绝注入（agent.model.switch_failed），
+   * 由调用方改走 deferred queue 用新模型起新 run，绝不能静默沿用旧模型。
+   */
+  modelId?: string
   /** runtime/adapter 已接收消息后回调；用于调用方区分失败时是否可回滚本地历史 */
   onAccepted?: () => void
 }

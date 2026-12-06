@@ -5,9 +5,17 @@ import { AgentQueueCoordinator } from './agent-queue-coordinator'
 
 function fixture() {
   const runs: string[] = []
+  const dispatched: AgentDeferredQueueMessageInput[] = []
   const previewTabs: Array<string | undefined> = []
   const finishes: Array<() => void> = []
-  const state = { busy: false, targetAvailable: true, sendFails: false, targetThrows: false, generationThrows: false }
+  const state = {
+    busy: false,
+    targetAvailable: true,
+    sendFails: false,
+    targetThrows: false,
+    generationThrows: false,
+    selection: undefined as { channelId?: string; modelId?: string } | undefined,
+  }
   const target = { isDestroyed: () => !state.targetAvailable } as WebContents
   let generation = 0
   const queue = new AgentQueueCoordinator({
@@ -15,11 +23,12 @@ function fixture() {
     getWebContents: () => { if (state.targetThrows) throw new Error('窗口解析失败'); return state.targetAvailable ? target : null },
     reserveRunGeneration: () => { if (state.generationThrows) throw new Error('运行身份分配失败'); return ++generation },
     sendStarted: () => { if (state.sendFails) throw new Error('窗口已销毁') },
-    startRun: async (input, _target, preview) => { runs.push(input.queueMessageId); previewTabs.push(preview?.activeTabId); await new Promise<void>((resolve) => finishes.push(resolve)) },
+    startRun: async (input, _target, preview) => { runs.push(input.queueMessageId); dispatched.push(input); previewTabs.push(preview?.activeTabId); await new Promise<void>((resolve) => finishes.push(resolve)) },
+    resolveLatestSelection: () => state.selection,
   })
-  const input = (id: string): AgentDeferredQueueMessageInput => ({ sessionId: 's', queueMessageId: id, userMessage: id, channelId: 'c' })
+  const input = (id: string, overrides: Partial<AgentDeferredQueueMessageInput> = {}): AgentDeferredQueueMessageInput => ({ sessionId: 's', queueMessageId: id, userMessage: id, channelId: 'c', ...overrides })
   const flush = async () => { for (let i = 0; i < 8; ++i) await Promise.resolve() }
-  return { queue, runs, finishes, state, input, flush, previewTabs }
+  return { queue, runs, dispatched, finishes, state, input, flush, previewTabs }
 }
 
 describe('Given 主进程消息队列持有完整执行生命周期', () => {
@@ -103,5 +112,40 @@ describe('Given 主进程消息队列持有完整执行生命周期', () => {
       f.state[key] = false; f.queue.onTargetAvailable('s'); await f.flush()
       expect(f.runs).toEqual(['first']); f.finishes[0]!(); await f.flush()
     }
+  })
+
+  test('When 停止后排队消息仍在队列且用户已切换模型 Then 派发时采用会话最新模型', async () => {
+    const f = fixture()
+    // 第一轮运行中排队，随后用户停止：队列被暂停，旧消息保留。
+    f.state.busy = true
+    f.queue.enqueue(f.input('queued-before-switch', { modelId: 'gpt-6.2-astra' }))
+    f.state.busy = false
+    f.queue.onRunComplete('s', 'running', false, true)
+    await f.flush()
+    expect(f.runs).toEqual([])
+    // 用户切到新模型后发新消息：旧排队消息先执行，但必须用新模型。
+    f.state.selection = { channelId: 'c', modelId: 'gpt-6.2-sol' }
+    f.queue.enqueue(f.input('new-message', { modelId: 'gpt-6.2-sol' }))
+    await f.flush()
+    expect(f.runs).toEqual(['queued-before-switch'])
+    expect(f.dispatched[0]!.modelId).toBe('gpt-6.2-sol')
+    f.finishes[0]!(); await f.flush()
+  })
+
+  test('When 会话没有最新选择 Then 沿用入队时的模型快照', async () => {
+    const f = fixture(); f.state.busy = true
+    f.queue.enqueue(f.input('first', { modelId: 'gpt-6.2-astra' }))
+    f.state.busy = false; f.queue.onTargetAvailable('s'); await f.flush()
+    expect(f.dispatched[0]!.modelId).toBe('gpt-6.2-astra')
+    f.finishes[0]!(); await f.flush()
+  })
+
+  test('When 排队消息由自动化或委派触发 Then 不覆盖其入队模型快照', async () => {
+    const f = fixture(); f.state.busy = true
+    f.queue.enqueue(f.input('automation', { modelId: 'gpt-6.2-astra', triggeredBy: 'automation' }))
+    f.state.selection = { channelId: 'c', modelId: 'gpt-6.2-sol' }
+    f.state.busy = false; f.queue.onTargetAvailable('s'); await f.flush()
+    expect(f.dispatched[0]!.modelId).toBe('gpt-6.2-astra')
+    f.finishes[0]!(); await f.flush()
   })
 })

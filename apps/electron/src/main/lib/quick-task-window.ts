@@ -1,7 +1,7 @@
 /**
  * 快速任务窗口管理
  *
- * 预创建隐藏窗口，通过全局快捷键唤起。
+ * 默认通过全局快捷键按需创建。
  * 无边框 + 透明 + 置顶，失焦自动隐藏。
  */
 
@@ -12,6 +12,8 @@ import { app } from 'electron'
 /** 快速任务窗口单例 */
 let quickTaskWindow: BrowserWindow | null = null
 let quickTaskDialogActive = false
+let readyToShow = false
+let showWhenReady = false
 
 /** 设置快速任务窗口是否正处于系统对话框激活态 */
 export function setQuickTaskDialogActive(active: boolean): void {
@@ -28,14 +30,12 @@ const WINDOW_WIDTH = 680
 const WINDOW_HEIGHT = 320
 
 /**
- * 预创建快速任务窗口（隐藏状态）
- *
- * 在 app.whenReady() 中调用，避免首次唤起时的创建延迟。
+ * 创建快速任务窗口，首帧就绪前不显示。
  */
 export function createQuickTaskWindow(): void {
   if (quickTaskWindow && !quickTaskWindow.isDestroyed()) return
 
-  quickTaskWindow = new BrowserWindow({
+  const win = new BrowserWindow({
     width: WINDOW_WIDTH,
     height: WINDOW_HEIGHT,
     frame: false,
@@ -56,29 +56,36 @@ export function createQuickTaskWindow(): void {
     },
   })
 
-  // 加载渲染进程（附带 query 参数区分窗口类型）
-  const isDev = !app.isPackaged
-  if (isDev) {
-    quickTaskWindow.loadURL('http://127.0.0.1:5173?window=quick-task')
-  } else {
-    quickTaskWindow.loadFile(join(__dirname, 'renderer', 'index.html'), {
-      query: { window: 'quick-task' },
-    })
-  }
-
-  // 失焦自动隐藏（系统对话框展示时不隐藏）
-  quickTaskWindow.on('blur', () => {
-    if (quickTaskDialogActive) return
-    if (quickTaskWindow && !quickTaskWindow.isDestroyed()) {
-      quickTaskWindow.hide()
+  quickTaskWindow = win
+  readyToShow = false
+  showWhenReady = false
+  win.once('ready-to-show', () => {
+    if (quickTaskWindow !== win || win.isDestroyed()) return
+    readyToShow = true
+    if (showWhenReady) {
+      showWhenReady = false
+      positionAndShow()
     }
   })
-
-  quickTaskWindow.on('closed', () => {
+  win.on('blur', () => {
+    // 系统附件对话框显示期间，窗口失焦不代表用户退出。
+    if (!quickTaskDialogActive && !win.isDestroyed()) win.hide()
+  })
+  win.on('closed', () => {
+    if (quickTaskWindow !== win) return
     quickTaskWindow = null
+    readyToShow = false
+    showWhenReady = false
   })
 
-  console.log('[快速任务窗口] 预创建完成')
+  const load = app.isPackaged
+    ? win.loadFile(join(__dirname, 'renderer', 'index.html'), { query: { window: 'quick-task' } })
+    : win.loadURL('http://127.0.0.1:5173?window=quick-task')
+  void load.catch((error) => {
+    if (win.isDestroyed()) return
+    console.error('[快速任务窗口] 加载失败:', error)
+    win.destroy()
+  })
 }
 
 /**
@@ -87,16 +94,14 @@ export function createQuickTaskWindow(): void {
  * 窗口居中于鼠标所在显示器的上方 25% 位置。
  */
 export function toggleQuickTaskWindow(): void {
-  if (!quickTaskWindow || quickTaskWindow.isDestroyed()) {
-    createQuickTaskWindow()
-    // 窗口 ready 后再显示
-    quickTaskWindow?.once('ready-to-show', () => {
-      positionAndShow()
-    })
+  if (!quickTaskWindow || quickTaskWindow.isDestroyed()) createQuickTaskWindow()
+  if (quickTaskDialogActive) return
+  if (!readyToShow) {
+    showWhenReady = !showWhenReady
     return
   }
 
-  if (quickTaskWindow.isVisible()) {
+  if (quickTaskWindow?.isVisible()) {
     quickTaskWindow.hide()
   } else {
     positionAndShow()
@@ -134,6 +139,7 @@ function positionAndShow(): void {
  * 隐藏快速任务窗口
  */
 export function hideQuickTaskWindow(): void {
+  showWhenReady = false
   if (quickTaskWindow && !quickTaskWindow.isDestroyed() && quickTaskWindow.isVisible()) {
     quickTaskWindow.hide()
   }

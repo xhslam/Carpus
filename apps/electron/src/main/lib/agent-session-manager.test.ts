@@ -113,6 +113,22 @@ afterAll(() => {
 })
 
 describe('Agent 会话 JSONL 读取', () => {
+  test('Given 跨块 UTF-8、旧格式、坏行和无尾换行 When 异步读取展示历史 Then 与原完整快照一致', async () => {
+    const id = 'session-async-snapshot'
+    const prefix = '{"role":"user","content":"'
+    // 将 UTF-8 四字节字符拆在两个 128 KiB I/O 块之间。
+    const content = prefix + 'a'.repeat(128 * 1024 - prefix.length - 1) + '🙂"}\r\n'
+      + '\r\n坏行\n' + JSON.stringify({ type: 'assistant', uuid: 'tail', message: { content: [{ type: 'text', text: '仍完整' }] } })
+    const path = join(tempHome, '.carpus', 'agent-sessions', `${id}.jsonl`)
+    mkdirSync(join(tempHome, '.carpus', 'agent-sessions'), { recursive: true })
+    writeFileSync(path, content, 'utf-8')
+    const expected = manager.getAgentSessionSDKMessages(id)
+    expect(expected).toHaveLength(2)
+    expect(await manager.readAgentSessionSDKMessagesForDisplay(id)).toEqual(expected)
+    expect(readFileSync(path, 'utf-8')).toBe(content)
+    expect(await manager.readAgentSessionSDKMessagesForDisplay('snapshot-missing')).toEqual([])
+  })
+
   test('Given 会话 JSONL 混入损坏行 When 读取 SDKMessage Then 跳过坏行并保留其它消息', () => {
     writeAgentSessionJsonl('session-with-bad-line', [
       JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: '你好' }] }, parent_tool_use_id: null }),

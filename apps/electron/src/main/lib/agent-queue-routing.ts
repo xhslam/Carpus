@@ -19,3 +19,13 @@ export function isStaleActiveQueueError(error: unknown): boolean {
     message.includes('当前会话没有正在运行的 Agent') ||
     message.includes('Agent session is not active')
 }
+
+/** 运行中切换模型失败：消息尚未被接受，必须改由 deferred queue 用新模型起新 run。 */
+export const MODEL_SWITCH_FAILED_QUEUE_ERROR_CODE = 'agent.model.switch_failed'
+
+export function isModelSwitchFailedQueueError(error: unknown): boolean {
+  const record = error !== null && typeof error === 'object'
+    ? error as Record<string, unknown>
+    : undefined
+  return record?.code === MODEL_SWITCH_FAILED_QUEUE_ERROR_CODE
+}

@@ -1474,6 +1474,13 @@ export interface AgentSubmitOrEnqueueInput extends AgentDeferredQueueMessageInpu
 export interface AgentSubmitOrEnqueueResult {
   /** injected：已注入当前活跃 Agent；started：主进程已启动下一轮；queued：仍在等待。 */
   disposition: 'injected' | 'started' | 'queued' | 'accepted'
+  /**
+   * 运行中切换模型的结果。
+   * switched：已注入且运行中的 Agent 已改用新模型；
+   * deferred：当前运行无法切换（跨渠道、模型不可用或鉴权失败），消息改由本轮结束后用新模型重跑。
+   * 未携带 modelId 的提交不返回该字段。
+   */
+  modelSwitch?: 'switched' | 'deferred'
 }
 
 /** 流式追加消息的输入参数（Agent 流式中发送新消息） */
@@ -1504,6 +1511,11 @@ export interface AgentQueueMessageInput {
   mentionedTodoIds?: string[]
   /** 用户通过 &calendar_event:xxx 引用的日程 ID 列表 */
   mentionedCalendarEventIds?: string[]
+  /**
+   * 注入前要把运行中 Agent 切换到的模型 ID。
+   * 省略时由编排层回退到会话元数据里的最新选择，避免注入路径把用户刚切换的模型丢掉。
+   */
+  modelId?: string
 }
 
 export interface AgentQueuedMessageControlInput {
@@ -1980,6 +1992,7 @@ export const AGENT_IPC_CHANNELS = {
   // 会话管理
   /** 获取会话列表 */
   LIST_SESSIONS: 'agent:list-sessions',
+  GET_SESSION: 'agent:get-session',
   /** 获取未归档会话列表，供左侧 active 视图使用 */
   LIST_ACTIVE_SESSIONS: 'agent:list-active-sessions',
   /** 获取归档会话列表，进入归档视图时按需调用 */

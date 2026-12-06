@@ -477,6 +477,42 @@ test('Given 亮暗主题 When 搜索和命令结果展开 Then 卡片跟随主�
 }, 30_000)
 
 
+test('Given 工具返回长命令输出和代码 When 展开详情 Then 隐藏各层滚动条但仍能滚动', async () => {
+  interface ScrollState {
+    width: string
+    overflow: string
+    moved: boolean
+  }
+  const view = await renderer.run<{ command: ScrollState; card: ScrollState; file: ScrollState; code: ScrollState }>(`
+    const api = window.timeline;
+    const blocks = [
+      {type:'tool_use',id:'cmd',name:'Bash',input:{command:'printf output'}},
+      {type:'tool_use',id:'read',name:'Read',input:{file_path:'/repo/sample.css'}},
+    ];
+    const sample = Array.from({length:100},(_,i) => '/* line ' + i + ' */').join('\\n') + '\\n/* ' + 'x'.repeat(1800) + ' */';
+    await api.render({blocks,streaming:false,results:[{id:'cmd',text:'output\\n'.repeat(100)},{id:'read',text:sample}]});
+    document.querySelectorAll('[data-process-action-row]').forEach(button => {
+      if (button.getAttribute('aria-expanded') !== 'true') button.click();
+    });
+    const [command, card] = document.querySelectorAll('.process-timeline-details');
+    card.querySelector('button[data-disclosure-trigger][aria-expanded="false"]').click();
+    const host = card.querySelector('diffs-container');
+    for (let attempt = 0; attempt < 50 && !host?.shadowRoot?.querySelector('[data-code]'); attempt++) await api.wait(50);
+    await api.wait(360);
+    const file = host.closest('.overflow-y-auto');
+    const code = host.shadowRoot.querySelector('[data-code]');
+    const scroll = (node, axis = 'y') => {
+      const style = getComputedStyle(node), horizontal = axis === 'x';
+      const key = horizontal ? 'scrollLeft' : 'scrollTop';
+      node[key] = horizontal ? node.scrollWidth : node.scrollHeight;
+      return {width:style.scrollbarWidth,overflow:horizontal ? style.overflowX : style.overflowY,moved:node[key] > 0};
+    };
+    return {command:scroll(command),card:scroll(card),file:scroll(file),code:scroll(code,'x')};
+  `)
+  const vertical = { width: 'none', overflow: 'auto', moved: true }
+  expect(view).toEqual({ command: vertical, card: vertical, file: vertical, code: { width: 'none', overflow: 'scroll', moved: true } })
+}, 30_000)
+
 test('Given 工具之间有空增量 When 渲染执行轨迹 Then 不生成空圆点且连线与工具状态保持对应', async () => {
   const view = await renderer.run<TimelineSnapshot>(`
     await window.timeline.renderTurn([
