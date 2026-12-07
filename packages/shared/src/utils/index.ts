@@ -71,6 +71,8 @@ export {
   MAX_SEARCH_QUERY_SOURCE_LENGTH,
   findBestSearchMatch,
   findBestSearchMatchInNormalized,
+  createNormalizedSearchMatcher,
+  createSearchMatcher,
   normalizeSearchText,
   createSearchSnippet,
   insertTopSearchResult,

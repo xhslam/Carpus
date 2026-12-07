@@ -2,7 +2,7 @@ import {
   createSearchSnippet,
   MAX_NORMALIZED_SEARCH_QUERY_LENGTH,
   MAX_SEARCH_QUERY_SOURCE_LENGTH,
-  findBestSearchMatchInNormalized,
+  createNormalizedSearchMatcher,
   normalizeSearchText,
 } from '@carpus/shared'
 import type { SessionMessageSearchResponse, SessionMessageSearchResult } from '@carpus/shared'
@@ -48,9 +48,10 @@ export function searchLocalSessionMessages(
     return { results: [], truncated: false, queryTooLong: true }
   }
 
+  const findMatch = createNormalizedSearchMatcher(normalizedQuery)
   const results: Array<SessionMessageSearchResult & { score: number }> = []
   for (const record of typeof records === 'function' ? records() : records) {
-    const match = findBestSearchMatchInNormalized(record.normalizedText, normalizedQuery)
+    const match = findMatch(record.normalizedText)
     if (!match) continue
     const snippet = createSearchSnippet(record.text, match.matchStart, match.matchLength)
     results.push({

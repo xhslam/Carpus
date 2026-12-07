@@ -103,6 +103,7 @@ export type MessageGroup =
 export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string): MessageGroup[] {
   const groups: MessageGroup[] = []
   let currentTurn: AssistantTurn | null = null
+  let currentTurnHasTerminalResult = false
   // 自动压缩会在最终 assistant 消息与 terminal result 之间插入可持久化的 system 状态。
   // system 状态会关闭当前 turn；保留该引用，才能把随后到达的 result（包含耗时/usage）
   // 仍归属到刚完成的回答，而不是让 renderer 丢失 DurationBadge 的数据来源。
@@ -119,6 +120,7 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
       trailingResultTarget.turn = currentTurn
     }
     currentTurn = null
+    currentTurnHasTerminalResult = false
   }
 
   for (const msg of messages) {
@@ -141,6 +143,7 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
       const aMsg = msg as SDKAssistantMessage
       // 跳过重放消息
       if (aMsg.isReplay) continue
+      currentTurnHasTerminalResult = false
 
       if (!currentTurn) {
         // 开始新 turn
@@ -188,13 +191,20 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
           groups.push({ type: 'system', message: sysMsg, identityMessage: sysMsg })
         }
       } else if (sysMsg.subtype === 'task_notification') {
-        // 后台任务完成通知：仅在没有进行中的 turn 时标记唤醒边界（真正的唤醒场景）。
-        // 若当前有 turn 正在进行，归入当前 turn 不截断。
-        if (currentTurn) {
-          currentTurn.turnMessages.push(msg)
-        } else {
+        // 保留正在进行的回合内的通知。已收到终态 result 的回合仍存于
+        // currentTurn 以容纳尾部碎片，但真实完成通知不应把下一轮拼回旧答案。
+        const status = sysMsg.status
+        const isCompletion = typeof sysMsg.task_id === 'string' && sysMsg.task_id.trim().length > 0
+          && (status === undefined || status === 'completed' || status === 'failed' || status === 'stopped')
+        if (isCompletion && (!currentTurn || currentTurnHasTerminalResult)) {
+          if (currentTurn) {
+            flushTurn()
+            trailingResultTarget.turn = null
+          }
           pendingWakeBoundary = true
           pendingInputMessage = undefined
+        } else if (currentTurn) {
+          currentTurn.turnMessages.push(msg)
         }
       } else if (currentTurn) {
         currentTurn.turnMessages.push(msg)
@@ -210,7 +220,10 @@ export function groupIntoTurns(messages: SDKMessage[], sessionModelId?: string):
       } else if (msg.type === 'result' && trailingResultTarget.turn) {
         trailingResultTarget.turn.turnMessages.push(msg)
       }
-      if (msg.type === 'result') trailingResultTarget.turn = null
+      if (msg.type === 'result') {
+        currentTurnHasTerminalResult = currentTurn !== null
+        trailingResultTarget.turn = null
+      }
     }
   }
 

@@ -33,7 +33,7 @@ describe('Given 完全收起的左侧导航', () => {
   })
 
   test('When 收起 Then 顶部出现展开入口且侧栏不保留分隔线', () => {
-    expect(shellSource).toContain('{sidebarCollapsed && !workspaceMaximized && !hasAgentSessionHeader && <CollapsedSidebarHeader />}')
+    expect(shellSource).toContain('{!isAgentTaskWindow && sidebarCollapsed && !workspaceMaximized && !hasAgentSessionHeader && <CollapsedSidebarHeader />}')
     expect(shellSource).toContain('<SidebarTransition collapsed={navigationCollapsed}')
     expect(shellSource).toContain('width={LEFT_SIDEBAR_WIDTH}>')
     expect(shellSource).not.toContain("sidebarCollapsed && 'hidden'")

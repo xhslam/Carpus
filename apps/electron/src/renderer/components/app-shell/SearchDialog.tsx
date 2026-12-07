@@ -39,7 +39,7 @@ import {
 import type {
   AgentMessageSearchResult,
 } from '@carpus/shared'
-import { findBestSearchMatch } from '@carpus/shared'
+import { createSearchMatcher, findBestSearchMatch } from '@carpus/shared'
 import { FadeTitle } from '@/components/ui/fade-title'
 
 /** 标题搜索结果项 */
@@ -284,7 +284,8 @@ export function SearchDialog(): React.ReactElement {
     setLoading(true)
     setSelectedIndex(0)
 
-    const matchesTitle = (title: string): boolean => findBestSearchMatch(title, q) !== null
+    const findMatch = createSearchMatcher(q)
+    const matchesTitle = (title: string): boolean => findMatch(title) !== null
     const titles: TitleResult[] = agentSessions
       .filter((session) => matchesTitle(session.title))
       .map((session) => ({ id: session.id, title: session.title, type: 'agent' as const, archived: session.archived, updatedAt: session.updatedAt }))

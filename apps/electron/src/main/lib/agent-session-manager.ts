@@ -56,7 +56,7 @@ import {
   formatNormalizedMessage,
 } from './conversation-reference/context-builder'
 import { saveSnapshotToCache, computeSnapshotHash } from './conversation-reference/ref-cache'
-import { migratePermissionMode, mergeSkillActivations, findBestSearchMatch, insertTopSearchResult } from '@carpus/shared'
+import { migratePermissionMode, mergeSkillActivations, createSearchMatcher, insertTopSearchResult } from '@carpus/shared'
 // 旧格式 → SDKMessage 的转换逻辑下沉到 @carpus/session-core 作为唯一真源，避免主进程与渲染层各存一份。
 import { convertLegacyMessage } from '@carpus/session-core'
 import { normalizeLegacyBuiltinSkillActivation } from './legacy-skill-activations'
@@ -1343,6 +1343,7 @@ export async function searchAgentSessionMessages(query: string): Promise<AgentMe
 
   const index = readIndex()
   const results: AgentMessageSearchResult[] = []
+  const findMatch = createSearchMatcher(query)
   let matchedSessionCount = 0
 
   const sortedSessions = [...index.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
@@ -1352,7 +1353,7 @@ export async function searchAgentSessionMessages(query: string): Promise<AgentMe
     const filePath = getAgentSessionMessagesPath(session.id)
     if (!existsSync(filePath)) continue
 
-    const hits = await findMatchesInAgentJsonl(filePath, query)
+    const hits = await findMatchesInAgentJsonl(filePath, findMatch)
     if (hits.length === 0) continue
     matchedSessionCount++
 
@@ -1385,7 +1386,7 @@ interface AgentSearchHit {
 /** 在单个 Agent JSONL 中收集用户文本和助手 text block 的命中。 */
 async function findMatchesInAgentJsonl(
   filePath: string,
-  query: string,
+  findMatch: ReturnType<typeof createSearchMatcher>,
 ): Promise<AgentSearchHit[]> {
   const stream = createReadStream(filePath, { encoding: 'utf-8' })
   const rl = createInterface({ input: stream, crlfDelay: Infinity })
@@ -1433,7 +1434,7 @@ async function findMatchesInAgentJsonl(
       }
 
       if (!role || !textContent) continue
-      const match = findBestSearchMatch(textContent, query)
+      const match = findMatch(textContent)
       if (!match) continue
 
       const snippetStart = Math.max(0, match.matchStart - 40)

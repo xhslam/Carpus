@@ -7,6 +7,7 @@ import { AgentMessageSubmissionGate } from './lib/agent-message-submission-gate'
 import { AgentQueueCoordinator } from './lib/agent-queue-coordinator'
 import { isStaleActiveQueueError } from './lib/agent-queue-routing'
 import { AgentStreamRouteRegistry } from './lib/agent-stream-route-registry'
+import { AgentStreamReplay } from './lib/agent-stream-replay'
 import { shouldStopBeforeAgentRun } from './lib/agent-stop-policy'
 import { sendAgentStreamComplete } from './lib/agent-completion-payload'
 
@@ -57,6 +58,7 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     productionFunction(serviceSource, 'stopAgent'),
     productionFunction(serviceSource, 'listActiveAgentSessionSnapshots'),
     productionFunction(serviceSource, 'rebindActiveAgentStreams'),
+    productionFunction(serviceSource, 'listAgentSnapshotsForWindow'),
     productionFunction(serviceSource, 'getStreamRouteTargets'),
     productionFunction(serviceSource, 'submitOrEnqueueAgentMessage'),
     registration,
@@ -80,8 +82,10 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
   const preflightReady = Promise.withResolvers<void>()
   if (!options.holdMirror) mirrorReady.resolve()
   if (!options.holdPreflight) preflightReady.resolve()
-  const createSender = (id: number): TestSender => ({ id, isDestroyed: () => false, send: (_channel, payload) => { deliveries.push({ targetId: id, payload }) } })
+  const destroyedSenders = new Set<number>()
+  const createSender = (id: number): TestSender => ({ id, isDestroyed: () => destroyedSenders.has(id), send: (_channel, payload) => { deliveries.push({ targetId: id, payload }) } })
   const sender = createSender(1)
+  let mainSender = sender
   const streamRoutes = new AgentStreamRouteRegistry<TestSender>()
   const coordinator = new AgentQueueCoordinator({
     isActive: () => active || startingAgentSessions.has('session'),
@@ -123,6 +127,10 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     shouldStopBeforeAgentRun,
     agentQueueCoordinator: coordinator,
     streamRoutes,
+    streamReplay: new AgentStreamReplay(),
+    detachedStreamTargets: new Map<string, TestSender>(),
+    // 不连接真实窗口：此夹具不打开 HTML 预览。
+    browserController: { getFilePreviewContext: () => undefined },
     streamForwarder: { clear: () => { lifecycle.push('clear-stream') } },
     eventBus: { emit: () => undefined },
     registerWebContents: (sessionId: string, target: TestSender) => {
@@ -136,7 +144,7 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     updateAgentSessionMeta: () => undefined,
     getAgentSessionMeta: () => ({ id: 'session' }),
     getSessionMetaForRenderer: () => ({ id: 'session' }),
-    getMainRendererWebContents: () => sender,
+    getMainRendererWebContents: () => mainSender,
     getHeadlessAgentRunTarget: () => {
       if (options.failFirstHeadlessTarget) {
         options.failFirstHeadlessTarget = false
@@ -204,7 +212,11 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     deliveries,
     outboxFailures,
     snapshots: () => service.listActiveAgentSessionSnapshots(),
-    reload: () => service.rebindActiveAgentStreams(createSender(2)),
+    reload: () => {
+      destroyedSenders.add(mainSender.id)
+      mainSender = createSender(mainSender.id + 1)
+      return service.rebindActiveAgentStreams(mainSender)
+    },
     isReserved: () => startingAgentSessions.has('session') || preparingAgentSessions.has('session'),
     queue: () => coordinator.snapshot('session'),
     async dispose() {

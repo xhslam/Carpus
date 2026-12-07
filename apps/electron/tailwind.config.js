@@ -4,9 +4,33 @@ export default {
   content: [
     './src/renderer/**/*.{js,ts,jsx,tsx}',
   ],
-  // 主题 class 由运行时根据设置拼接到 <html>，Tailwind 无法从 TSX 静态扫描到。
-  // 必须 safelist，否则 @layer base 中对应的 CSS 变量块会在构建时被裁掉。
+  // 旧界面已不可达；保留它们曾使 Tailwind 输出的 utility。
+  // 动态预览与用户内容也可能引用这些样式；清理只减源码，不改变发布 CSS。
   safelist: [
+    "inset-3", "inset-x-1", "-right-0.5", "-top-2.5", "bottom-3", "top-3", "z-20", "z-[35]",
+    "-mx-2", "-mb-2", "size-px", "max-h-[300px]", "min-h-11", "min-h-[560px]", "w-1/3", "w-14",
+    "w-80", "w-[300%]", "w-[320px]", "w-[380px]", "w-[min(30rem,calc(100%-1.5rem))]",
+    "w-[min(380px,calc(100vw-2rem))]", "min-w-32", "min-w-44", "max-w-44",
+    "max-w-[calc(100vw-2rem)]", "rotate-0", "snap-start", "gap-y-1", "border-l-[3px]",
+    "border-t-[0.5px]", "border-info", "border-info/70", "border-primary-foreground/50",
+    "border-primary/70", "border-success", "border-warning/60", "bg-accent/70",
+    "bg-foreground/[0.02]", "bg-info/20", "bg-primary/90", "bg-warning/20", "bg-warning/50",
+    "pr-14", "text-primary-foreground/75", "text-tooltip-muted", "accent-primary",
+    "shadow-[0_12px_32px_hsl(var(--shadow-ink))]", "transition-[filter,opacity]",
+    "placeholder:text-muted-foreground/65", "before:absolute", "before:-left-2", "before:top-0",
+    "before:h-full", "before:w-2", "before:content-['']", "focus-within:bg-muted/55",
+    "hover:bg-muted/55", "hover:bg-primary", "hover:brightness-95",
+    "data-[disabled=true]:pointer-events-none", "data-[state=closed]:pointer-events-none",
+    "data-[selected=true]:bg-accent", "data-[selected=true]:text-accent-foreground",
+    "data-[disabled=true]:opacity-50", "data-[state=closed]:slide-out-to-top-2",
+    "data-[state=open]:slide-in-from-top-2", "dark:bg-warning/20", "sm:p-2.5", "sm:px-6",
+    "[&_[cmdk-group-heading]]:px-2", "[&_[cmdk-group-heading]]:py-1.5",
+    "[&_[cmdk-group-heading]]:text-xs", "[&_[cmdk-group-heading]]:font-medium",
+    "[&_[cmdk-group-heading]]:text-muted-foreground",
+    "[&_[cmdk-group]:not([hidden])_~[cmdk-group]]:pt-0", "[&_[cmdk-group]]:px-2",
+    "[&_[cmdk-input-wrapper]_svg]:h-5", "[&_[cmdk-input-wrapper]_svg]:w-5", "[&_[cmdk-input]]:h-12",
+    "[&_[cmdk-item]]:px-2", "[&_[cmdk-item]]:py-3", "[&_[cmdk-item]_svg]:h-5",
+    "[&_[cmdk-item]_svg]:w-5",
   ],
   theme: {
     extend: {
