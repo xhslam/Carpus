@@ -50,6 +50,8 @@ test.each(['fresh', 'existing', 'legacy-running', 'proma-running', 'carpus-runni
       commandLine: { appendSwitch: () => {} }, quit: () => events.push('quit'),
     }
     mock.module('node:os', () => ({ ...originalOS, homedir: () => home }))
+    // 除 app 接口外，模拟 Electron 主进程的运行时标识。
+    Object.defineProperty(process.versions, 'electron', { value: '43.2.0', configurable: true })
     const require = createRequire(${JSON.stringify(entrypoint)})
     mock.module(require.resolve('electron'), () => ({ app, dialog: {}, protocol: { registerSchemesAsPrivileged: () => events.push('protocol') }, session: {}, systemPreferences: {} }))
     mock.module(${JSON.stringify(join(import.meta.dir, '..', 'application.ts'))}, () => {
