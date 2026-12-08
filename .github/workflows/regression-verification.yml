@@ -21,7 +21,7 @@ jobs:
       - name: 准备虚拟显示和原生构建依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential python3 xvfb xauth
+          sudo apt-get install -y build-essential python3 xvfb xauth dbus-x11 at-spi2-core
       - name: 安装冻结依赖
         run: bun install --frozen-lockfile
       - name: 安装固定 Electron
@@ -48,4 +48,4 @@ jobs:
           rustup toolchain install 1.89.0 --profile minimal
           bun run prepare:agent-desktop
       - name: 在真实 Electron 和原生引擎中复跑
-        run: xvfb-run -a bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts
+        run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts
