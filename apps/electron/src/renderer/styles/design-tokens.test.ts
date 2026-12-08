@@ -43,7 +43,7 @@ describe('Given 使用指定暖色板与深蓝背景交互色的全局设计令�
 
   test('When 检查应用自有 UI 源码 Then 仅有明确记录的局部功能色，禁止引入新的硬编码颜色', () => {
     const roots = [resolve(import.meta.dir, '..'), resolve(repository, 'packages/ui/src')]
-    const observed: Record<string, string[]> = {}
+    const observed: Record<string, readonly string[]> = {}
     function inspect(directory: string): void {
       for (const entry of readdirSync(directory, { withFileTypes: true })) {
         const path = resolve(directory, entry.name)
