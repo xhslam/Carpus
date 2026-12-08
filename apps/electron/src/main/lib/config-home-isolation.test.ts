@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 
 interface ConfigHomeResult { config: string }
 
+const configPathsUrl = new URL('./config-paths.ts', import.meta.url).href
+
 /** 子进程不载入测试preload，验证真实配置解析，不使用同一进程的os替身。 */
 describe('配置根与启动迁移隔离', () => {
   for (const nodeEnv of ['test', 'production']) {
@@ -14,9 +16,9 @@ describe('配置根与启动迁移隔离', () => {
       const home = join(root, 'home')
       const alternate = join(root, 'must-not-be-used')
       try {
-        const source = `import { getConfigDir } from ${JSON.stringify(join(import.meta.dir, 'config-paths.ts'))}; console.log(JSON.stringify({ config: getConfigDir() }))`
+        const source = `import { getConfigDir } from ${JSON.stringify(configPathsUrl)}; console.log(JSON.stringify({ config: getConfigDir() }))`
         const result = spawnSync(process.execPath, ['--eval', source], {
-          env: { ...process.env, NODE_ENV: nodeEnv, HOME: home, CARPUS_DEV: '0', CARPUS_TEST_HOME: alternate },
+          env: { ...process.env, NODE_ENV: nodeEnv, HOME: home, USERPROFILE: home, CARPUS_DEV: '0', CARPUS_TEST_HOME: alternate },
           encoding: 'utf8',
         })
         expect(result.status, result.stderr).toBe(0)
@@ -35,22 +37,35 @@ describe('配置根与启动迁移隔离', () => {
     const injected = join(root, 'injected')
     try {
       const source = `
-        import { getConfigDir, setConfigHomeForTest } from ${JSON.stringify(join(import.meta.dir, 'config-paths.ts'))};
+        import { getConfigDir, setConfigHomeForTest } from ${JSON.stringify(configPathsUrl)};
         const previous = setConfigHomeForTest(${JSON.stringify(injected)});
         const during = getConfigDir();
         setConfigHomeForTest(previous);
         console.log(JSON.stringify({ during, after: getConfigDir(), preserved: process.env.CARPUS_TEST_HOME === 'parent-sentinel' }));
       `
       const result = spawnSync(process.execPath, ['--eval', source], {
-        env: { ...process.env, NODE_ENV: 'test', HOME: home, CARPUS_DEV: '0', CARPUS_TEST_HOME: 'parent-sentinel' }, encoding: 'utf8',
+        env: { ...process.env, NODE_ENV: 'test', HOME: home, USERPROFILE: home, CARPUS_DEV: '0', CARPUS_TEST_HOME: 'parent-sentinel' }, encoding: 'utf8',
       })
       expect(result.status, result.stderr).toBe(0)
       expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({ during: join(injected, '.carpus'), after: join(home, '.carpus'), preserved: true })
     } finally { rmSync(root, { recursive: true, force: true }) }
   })
+  test('Given 普通 Bun 进程可解析 Electron 包 When 查询配置 Then 不加载 Electron 安装入口', () => {
+    const source = `
+      import { mock } from 'bun:test';
+      mock.module('electron', () => ({ app: { isPackaged: false } }));
+      const { getConfigDirName } = await import(${JSON.stringify(configPathsUrl)});
+      console.log(JSON.stringify({ config: getConfigDirName() }));
+    `
+    const result = spawnSync(process.execPath, ['--eval', source], {
+      env: { ...process.env, NODE_ENV: 'production', CARPUS_DEV: '0' }, encoding: 'utf8',
+    })
+    expect(result.status, result.stderr).toBe(0)
+    expect(JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '{}')).toEqual({ config: '.carpus' })
+  })
   test('Given非测试入口 When尝试注入配置根 Then拒绝并保持默认配置', () => {
     const result = spawnSync(process.execPath, ['--eval', `
-      import { setConfigHomeForTest } from ${JSON.stringify(join(import.meta.dir, 'config-paths.ts'))};
+      import { setConfigHomeForTest } from ${JSON.stringify(configPathsUrl)};
       try { setConfigHomeForTest('/must-not-be-used'); process.exitCode = 1; }
       catch (error) { console.log(error.message); }
     `], { env: { ...process.env, NODE_ENV: 'production' }, encoding: 'utf8' })

@@ -18,7 +18,7 @@ import { migrateLegacyBuiltinSkillDirectories } from './legacy-skill-renames'
  *
  * 检测优先级：
  * 1. CARPUS_DEV=1 环境变量（显式覆盖）
- * 2. Electron app.isPackaged（未打包 = 开发模式）
+ * 2. Electron 进程内的 app.isPackaged（未打包 = 开发模式）
  * 3. 兜底 '.carpus'
  */
 let _configDirName: string | undefined
@@ -36,13 +36,16 @@ export function getConfigDirName(): string {
   if (_configDirName === undefined) {
     if ((process.env.CARPUS_DEV ?? process.env.GAMMA_DEV) === '1') {
       _configDirName = '.carpus-dev'
-    } else {
+    } else if (process.versions.electron) {
       try {
         const { app } = require('electron')
         _configDirName = app.isPackaged ? '.carpus' : '.carpus-dev'
       } catch {
         _configDirName = '.carpus'
       }
+    } else {
+      // CLI 和 Bun/Node 不是 Electron 进程。加载 npm 的 electron 模块会尝试下载缺失的二进制。
+      _configDirName = '.carpus'
     }
     const mode = _configDirName === '.carpus-dev' ? '开发模式' : '正式版本'
     console.log(`[配置] 配置目录: ~/${_configDirName}/（${mode}）`)

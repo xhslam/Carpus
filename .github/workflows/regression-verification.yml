@@ -1,0 +1,51 @@
+name: Carpus regression verification
+
+on:
+  push:
+    branches: [perf/carpus-verified-optimization]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 准备虚拟显示和原生构建依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 xvfb xauth
+      - name: 安装冻结依赖
+        run: bun install --frozen-lockfile
+      - name: 安装固定 Electron
+        run: bun run apps/electron/scripts/install-electron.ts
+      - name: 类型检查与无需显示的既有回归
+        run: |
+          bun run typecheck
+          bun test apps/electron/src/main/lib/config-home-isolation.test.ts apps/electron/src/main/lib/planning-brand-migration.test.ts apps/electron/src/main/lib/planning-manager.test.ts apps/electron/src/main/lib/design-bundle.test.ts apps/electron/src/main/lib/adapters/pi-computer-acceptance-1.test.ts apps/electron/src/main/lib/adapters/pi-computer-acceptance-2.test.ts apps/electron/src/renderer/styles/design-tokens.test.ts
+      - name: 获取固定的设计资源
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: 从已校验的发行包恢复同一设计快照
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: 验证真实设计归档
+        run: bun test apps/electron/src/main/lib/design-delivery.test.ts
+      - name: 从固定源码构建原生桌面引擎
+        working-directory: apps/electron
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          bun run prepare:agent-desktop
+      - name: 在真实 Electron 和原生引擎中复跑
+        run: xvfb-run -a bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts

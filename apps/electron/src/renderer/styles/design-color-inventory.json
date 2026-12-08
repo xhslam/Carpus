@@ -1,0 +1,114 @@
+{
+  "apps/electron/src/renderer/components/agent/effort/effort-track.css": {
+    "reason": "移植的推理强度动效，包括荧光、星芒和渐变。",
+    "literals": [
+      "#f5f3ff", "#ffffff", "#ffffff", "rgba(0, 0, 0, 0.06)", "rgba(0, 0, 0, 0.12)", "rgba(0, 0, 0, 0.22)",
+      "rgba(0, 0, 0, 0.22)", "rgba(0, 0, 0, 0.24)", "rgba(0, 0, 0, 0.24)", "rgba(0, 0, 0, 0.28)",
+      "rgba(0, 0, 0, 0.34)", "rgba(0, 0, 0, 0.4)", "rgba(128, 128, 145, 0.08)", "rgba(128, 128, 145, 0.16)",
+      "rgba(128, 128, 145, 0.18)", "rgba(168, 85, 247, 0)", "rgba(168, 85, 247, 0.45)",
+      "rgba(168, 85, 247, 0.85)", "rgba(216, 180, 254, 0.95)", "rgba(216, 180, 254, 0.95)",
+      "rgba(255, 255, 255, 0.06)", "rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.28)",
+      "rgba(255, 255, 255, 0.28)", "rgba(255, 255, 255, 0.30)", "rgba(255, 255, 255, 0.65)"
+    ]
+  },
+  "apps/electron/src/renderer/components/ascii-wallpaper/engines/index.ts": {
+    "reason": "Canvas 壁纸场景的独立画面配色、渐变、阴影和粒子。",
+    "literals": [
+      "#091022", "#091717", "#0a2131", "#0b2821", "#0d2725", "#103954", "#111a42", "#13436a", "#141213",
+      "#172454", "#1f6767", "#20a1bc", "#275344", "#2a5345", "#2c5052", "#322d61", "#39312a", "#398b72",
+      "#3a2b25", "#408e96", "#485831", "#48d6cf", "#4a2934", "#4a6e6c", "#526a32", "#55382f", "#59315b",
+      "#6e849d", "#72cbb1", "#75c5bf", "#77c7f2", "#7cc6ef", "#803943", "#824218", "#835354", "#87bc86",
+      "#89847c", "#95a5e6", "#a24a52", "#a5bbb2", "#b9ad55", "#bf795e", "#c0e1f4", "#df9bc8", "#e2f59a",
+      "#e7a248", "#e8b89c", "#f5e7b5", "#f7fbff", "rgb(0 0 0 / 18%)", "rgb(0 0 0 / 9%)",
+      "rgba(190,227,104,${strength * .34})", "rgba(190,227,104,0)"
+    ]
+  },
+  "apps/electron/src/renderer/components/diff/DiffView.tsx": {
+    "reason": "增删行亮暗模式颜色；绿色新增、红色删除分别维持已有对比度。",
+    "literals": [
+      "rgb(198 50 51 / 15%)", "rgb(22 128 66 / 18%)", "rgb(244 96 100 / 20%)", "rgb(73 197 118 / 20%)"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/floatingPromptCells.ts": {
+    "reason": "终端 ANSI 颜色槽及回退。",
+    "literals": [
+      "#000000", "#06989a", "#2e3436", "#3465a4", "#34e2e2", "#4e9a06", "#555753", "#729fcf", "#75507b",
+      "#8ae234", "#ad7fa8", "#c4a000", "#cc0000", "#d3d7cf", "#eeeeec", "#ef2929", "#fce94f"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/notes-terminal-reader.css": {
+    "reason": "独立终端阅读器层的文本或透明度回退，不修改终端主题。",
+    "literals": [
+      "#fff", "rgba(0, 0, 0, 0.35)", "rgba(255, 255, 255, 0.03)", "rgba(255, 255, 255, 0.06)",
+      "rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.08)",
+      "rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.1)", "rgba(255, 255, 255, 0.1)",
+      "rgba(255, 255, 255, 0.1)", "rgba(255, 255, 255, 0.1)", "rgba(255, 255, 255, 0.12)",
+      "rgba(255, 255, 255, 0.12)", "rgba(255, 255, 255, 0.18)", "rgba(255, 255, 255, 0.2)"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/notes-terminal-theme.ts": {
+    "reason": "移植的终端 ANSI 主题及选区配色。",
+    "literals": [
+      "#047a7c", "#073642", "#075e5e", "#086e6e", "#095761", "#0a6571", "#155878", "#168385", "#1a1d22",
+      "#1a6896", "#1e5422", "#1e645e", "#246428", "#267a6e", "#268bd2", "#2a3832", "#2aa198", "#2e3436",
+      "#2e3436", "#2f5a92", "#306203", "#3465a4", "#387204", "#39c5cf", "#3d5240", "#3d7a04", "#3e3328",
+      "#3fb950", "#40679b", "#415d79", "#4471ab", "#484f58", "#4a6818", "#4a6a8a", "#4b8316", "#4d604f",
+      "#4d6054", "#555753", "#56d364", "#56d4dd", "#577328", "#586e75", "#586e75", "#58a6ff", "#595959",
+      "#5c5c5a", "#5e5345", "#656565", "#657b83", "#6a5000", "#6a6a6a", "#6b5d4f", "#6c4179", "#6c4472",
+      "#6c6256", "#6c71c4", "#6f5a00", "#75507b", "#767676", "#794a63", "#796300", "#79c0ff", "#7a5c00",
+      "#7a5c00", "#7b4a8a", "#7b4d82", "#806800", "#836712", "#839496", "#859900", "#885088", "#8a5470",
+      "#8a7000", "#93a1a1", "#9e3020", "#a53c18", "#a53e30", "#b1bac4", "#b3341d", "#b5421a", "#b58900",
+      "#bc8cff", "#c33820", "#cb4b16", "#cc0000", "#d29922", "#d2a8ff", "#d33682", "#d42020", "#dc322f",
+      "#e3b341", "#eee8d5", "#f0f6fc", "#f85149", "#fdf6e3", "#ff7b72", "rgba(0, 102, 204, 0.2)",
+      "rgba(0, 102, 204, 0.2)", "rgba(139, 69, 19, 0.2)", "rgba(26, 107, 74, 0.2)", "rgba(38, 139, 210, 0.16)",
+      "rgba(90, 168, 255, 0.22)"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/setupFloatingPrompt.ts": {
+    "reason": "无主题数据时为终端浮动提示提供黑白色的稳定回退。",
+    "literals": [
+      "#000000", "#ffffff"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/terminal-focus-workspace.tsx": {
+    "reason": "终端画布输入栏及编辑预览颜色。",
+    "literals": [
+      "rgba(234, 179, 8, 0.12)", "rgba(234, 179, 8, 0.22)", "rgba(234, 179, 8, 0.28)",
+      "rgba(234, 179, 8, 0.4)"
+    ]
+  },
+  "apps/electron/src/renderer/components/terminal-workspace/terminal-focus.css": {
+    "reason": "独立终端画布状态和遮罩配色；保留原来的亮度及透明度。",
+    "literals": [
+      "#0005", "#10b981", "#10b981", "#ef4444", "#f59e0b", "#f59e0b", "rgba(16, 185, 129, 0.18)",
+      "rgba(16, 185, 129, 0.35)", "rgba(16, 185, 129, 0.35)", "rgba(245, 158, 11, 0.18)",
+      "rgba(245, 158, 11, 0.35)", "rgba(245, 158, 11, 0.35)"
+    ]
+  },
+  "apps/electron/src/renderer/components/ui/image-editor.tsx": {
+    "reason": "图片标注色板、选择描边及橡皮擦合成遮罩，独立于界面主题。",
+    "literals": [
+      "#000000", "#111827", "#22c55e", "#3b82f6", "#3b82f6", "#ef4444", "#f59e0b", "#ffffff"
+    ]
+  },
+  "apps/electron/src/renderer/lib/ascii-theme-registry.ts": {
+    "reason": "用户选择的 ASCII 壁纸配色；不是应用界面的全局色板。",
+    "literals": [
+      "#0284c7", "#090c1c", "#091216", "#0b2030", "#10b981", "#141413", "#14b8a6", "#1c4e4b", "#1f1e1d",
+      "#254b3e", "#284a4b", "#2dd4bf", "#38bdf8", "#818cf8", "#a3e635", "#baeef5", "#d97757", "#ecfdf5",
+      "#eef2ff", "#f0eee6", "#f0f9ff", "#f0fdf4", "#f0fdfa", "#f7fee7"
+    ]
+  },
+  "apps/electron/src/renderer/lib/custom-theme.ts": {
+    "reason": "为自定义主题计算对比度时使用的两组前景候选，须与基础亮暗主题一致。",
+    "literals": [
+      "#141413", "#141413", "#f0eee6", "#f0eee6"
+    ]
+  },
+  "apps/electron/src/renderer/lib/image-editor-canvas.ts": {
+    "reason": "绘制到交给 Agent 的图片副本上的评论编号颜色。",
+    "literals": [
+      "#287d78", "#ffffff", "#ffffff"
+    ]
+  }
+}
