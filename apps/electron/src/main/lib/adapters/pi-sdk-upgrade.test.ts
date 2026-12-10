@@ -3,14 +3,15 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DefaultResourceLoader, SettingsManager } from '@earendil-works/pi-coding-agent'
-import { Type, validateToolCall, type ToolCall } from '@earendil-works/pi-ai'
+import { validateToolCall, type ToolCall } from '@earendil-works/pi-ai'
+import { Type } from 'typebox'
 import { createCarpusManagedResourceLoaderOptions, createCarpusProjectInstructionFilesOverride } from './pi-resource-loader-overrides'
 import { getCodexCatalogModels } from './pi-model-registry'
 import { CodexModelStore } from './pi-codex-model-store'
 import { setConfigHomeForTest } from '../config-paths'
 import { writeJsonFileAtomic } from '../safe-file'
 
-describe('Pi 1.3 受管升级边界', () => {
+describe('Pi 1.9 受管升级边界', () => {
   test('Given 项目及 agent 目录存在环境式资源 When 使用 Carpus loader Then 仅保留显式指令和内联扩展，不激活 MCP/Codemode', async () => {
     const root = mkdtempSync(join(tmpdir(), 'carpus-pi-upgrade-'))
     const cwd = join(root, 'project')
@@ -32,7 +33,12 @@ describe('Pi 1.3 受管升级边界', () => {
         cwd, agentDir, settingsManager: SettingsManager.inMemory(),
         ...createCarpusManagedResourceLoaderOptions(),
         agentsFilesOverride: createCarpusProjectInstructionFilesOverride([{ path: join(cwd, 'explicit.md'), content: 'AUTHORIZED_CONTEXT' }]),
-        extensionFactories: [() => { inlineLoaded = true }],
+        additionalExtensionPaths: ['builtin:mcp', 'builtin:codemode'],
+        extensionFactories: [
+          () => { inlineLoaded = true },
+          { name: 'mcp', builtin: true, factory: () => { throw new Error('UNAUTHORIZED_MCP') } },
+          { name: 'codemode', builtin: true, factory: () => { throw new Error('UNAUTHORIZED_CODEMODE') } },
+        ],
       })
       await loader.reload()
       expect(inlineLoaded).toBe(true)
@@ -74,6 +80,20 @@ describe('Pi 1.3 受管升级边界', () => {
   test('Given 正常工具参数 When 新版校验 Then 保留完整参数', () => {
     expect(validateToolCall([tool], { type: 'toolCall', id: 'valid', name: 'fixture', arguments: { path: 'safe.txt' } })).toEqual({ path: 'safe.txt' })
   })
+  test('Given MCP 的 JSON Schema When Pi 校验字符串数字 Then 转成整数但不改写会话原始调用；越界拒绝', () => {
+    const mcp = {
+      name: 'mcp__fixture__page', description: '分页测试',
+      parameters: Type.Unsafe({
+        type: 'object', required: ['page'],
+        properties: { page: { type: 'integer', minimum: 1 } },
+      }),
+    }
+    const call: ToolCall = { type: 'toolCall', id: 'mcp', name: mcp.name, arguments: { page: '2' } }
+    expect(validateToolCall([mcp], call)).toEqual({ page: 2 })
+    expect(call.arguments).toEqual({ page: '2' })
+    expect(() => validateToolCall([mcp], { ...call, arguments: { page: '0' } })).toThrow()
+  })
+
   test('Given 流末参数 JSON 损坏 When 新版校验 Then 拒绝执行已解析的部分参数', () => {
     const call: ToolCall = {
       type: 'toolCall', id: 'invalid', name: 'fixture', arguments: { path: 'safe.txt' },

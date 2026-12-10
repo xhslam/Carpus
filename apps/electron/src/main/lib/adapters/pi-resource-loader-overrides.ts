@@ -17,6 +17,8 @@ export function createCarpusManagedResourceLoaderOptions() {
   return {
     noContextFiles: true,
     noExtensions: true,
+    // Pi 1.9 将它们作为内置扩展；不能绕过 Carpus 已授权的工具和 MCP 桥接。
+    disabledBuiltinExtensions: ['mcp', 'codemode'],
     noSkills: true,
     // An explicit empty source prevents Pi from discovering APPEND_SYSTEM.md.
     appendSystemPrompt: [],

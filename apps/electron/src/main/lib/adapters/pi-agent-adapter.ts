@@ -69,7 +69,7 @@ import {
 } from './pi-resource-loader-overrides'
 import { ProjectInstructionScopeController } from './pi-project-instruction-scope'
 import type { ProjectInstructionSource } from '../project-instruction-resolver'
-import { createCodexFastModeExtension, withCodexFastModeServiceTier } from './pi-codex-request-settings'
+import { createCodexFastModeExtension, streamCodexFastMode } from './pi-codex-request-settings'
 import { createDeepSeekReasoningRequestExtension } from './pi-deepseek-reasoning-request-settings'
 import { createOpenAIReasoningRequestExtension } from './pi-openai-reasoning-request-settings'
 import { mergeRuntimeEnv, type AgentRuntimeEnv } from '../agent-runtime-env'
@@ -1899,12 +1899,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             maxRetryDelayMs: options?.maxRetryDelayMs ?? retrySettings.maxRetryDelayMs,
             headers: { ...auth.headers, ...options?.headers },
           }
-          // 运行中可能切到不支持 Fast Mode 的模型；此时不能继续附加 priority service tier。
-          return piAi.stream(
-            requestModel,
-            context,
-            isCodexFastModeSupportedModel(requestModel.id) ? withCodexFastModeServiceTier(streamOptions) : streamOptions,
-          )
+          return streamCodexFastMode(piAi, requestModel, context, streamOptions)
         }
       }
       // 代理作用域必须只覆盖模型 provider stream：在整个 session.prompt() 链上设

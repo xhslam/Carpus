@@ -55,6 +55,8 @@ describe('Given 发布包包含已构建前端和独立主进程依赖', () => {
       '@earendil-works/pi-coding-agent/dist/index.js',
       '@earendil-works/pi-coding-agent/dist/bundle/chunks/runtime.js',
       '@earendil-works/pi-tui/native/helper.node',
+      '@earendil-works/pi-schema/dist/index.js',
+      '@earendil-works/pi-schema/dist/formats/index.js',
       'sharp/lib/index.js',
       '@img/sharp-darwin-arm64/lib/sharp-darwin-arm64.node',
       'node-pty/prebuilds/darwin-arm64/pty.node',

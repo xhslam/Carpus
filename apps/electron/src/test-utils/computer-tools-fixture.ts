@@ -1,6 +1,6 @@
 import { Type } from 'typebox'
 import type { ToolDefinition, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
-import type { AgentDesktopInput } from '../main/lib/agent-desktop-protocol'
+import { AGENT_DESKTOP_COMMANDS, type AgentDesktopInput } from '../main/lib/agent-desktop-protocol'
 import { loadIsolatedModule } from './isolated-module'
 import { createComputerFixture } from './computer-fixture'
 
@@ -9,6 +9,7 @@ export function createComputerToolsFixture(options?: Parameters<typeof createCom
   const fixture = createComputerFixture(options)
   const { buildPiComputerTools } = loadIsolatedModule<ToolsModule>(`${import.meta.dir}/../main/lib/adapters/pi-computer-tools.ts`, {
     typebox: { Type },
+    '../agent-desktop-protocol': { AGENT_DESKTOP_COMMANDS },
     '../computer-service': { computerController: fixture.controller },
     '../computer-pause': { getComputerPauseReason: () => undefined },
   })

@@ -1,0 +1,69 @@
+name: Carpus Pi SDK acceptance
+on:
+  push:
+    branches: [fix/pi-sdk-acceptance]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Provision desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 xvfb xauth dbus-x11 at-spi2-core
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Prepare the pinned design source
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the same verified design snapshot
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: Validate authentic design archive
+        run: bun test apps/electron/src/main/lib/design-delivery.test.ts
+      - name: Compile pinned native engine
+        working-directory: apps/electron
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          bun run prepare:agent-desktop
+      - name: Native CLI and actual Electron windows
+        run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts
+      - name: Re-run the exact 106-file comparison cohort
+        shell: bash
+        run: |
+          d=apps/electron/src/main/lib
+          printf '%s\n' apps/electron/src/main/agent*.test.ts "$d"/{agent*,*computer*,*memory*,*oauth*,channel-runtime-api-key,codex-plan-quota,design-agent-policy,windows-agent-island-surface}.test.ts "$d"/adapters/pi-*.test.ts "$d"/conversation-reference/*.test.ts packages/shared/src/types/channel.codex.test.ts packages/shared/src/utils/{mcp-transport,agent-runtime}.test.ts | LC_ALL=C sort -u > "$RUNNER_TEMP/carpus-cohort"
+          printf '%s  %s\n' 80a29110a041eca94e95fab2bc904727243ebe2bd8d3aac86ad0287a7d2da3d0 "$RUNNER_TEMP/carpus-cohort" | sha256sum -c
+          mapfile -t files < "$RUNNER_TEMP/carpus-cohort"
+          test "${#files[@]}" = 106
+          xvfb-run -a dbus-run-session -- bun test "${files[@]}"
+      - run: bun run typecheck
+      - name: Build the full app without publishing
+        run: bun run electron:build
+      - name: Assemble and validate the Linux package without publishing
+        working-directory: apps/electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+          bunx --no-install electron-builder --linux --x64 --dir --publish never
+      - name: Launch the built Carpus package in an isolated profile
+        run: xvfb-run -a dbus-run-session -- node apps/electron/scripts/smoke-linux-package.mjs apps/electron/out/linux-unpacked/carpus
