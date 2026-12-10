@@ -1,0 +1,67 @@
+name: Publish verified Carpus v0.19.343
+on:
+  push:
+    branches: [release-trigger/carpus-v0.19.343]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: carpus-release-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v0.19.343
+      VERIFIED_SHA: a85c7802360adea99c9f110fe2608235c7126278
+      VERIFIED_TREE: e1e344093cc8393db9f647785c2158fecbcbba01
+      ACCEPTANCE_RUN: '48507908970'
+      ACCEPTANCE_SHA: f7a624f132ab8dc1aa31c079021a4baf6fd20f0a
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a85c7802360adea99c9f110fe2608235c7126278
+      - uses: ./.github/actions/setup-bun
+      - name: Verify approved source, version and successful package acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'xhslam/Carpus'
+          test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$VERIFIED_TREE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          bun -e 'import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; releaseVersion(process.env.RELEASE_TAG!, pkg.version)'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN" | jq -e --arg sha "$ACCEPTANCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN/jobs" | jq -e '([.jobs[] | select(.conclusion == "success") | .name] | sort) == ["build (linux-x64)","build (mac-arm64)","build (mac-x64)","build (win-x64)","check"] and any(.jobs[] | select(.name == "build (win-x64)") | .steps[]; .name == "Install Windows candidate into a clean runner directory" and .conclusion == "success")'
+      - name: Download exact checked artifacts and verify archive hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release-input
+          while read -r id target expected; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg target "$target" --arg sha "$ACCEPTANCE_SHA" --arg digest "sha256:$expected" --argjson run "$ACCEPTANCE_RUN" '.name == $target and .expired == false and .digest == $digest and .workflow_run.head_sha == $sha and .workflow_run.id == $run'
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$target.zip"
+            printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$target.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/$target.zip" -d "release-input/$target"
+            rm "$RUNNER_TEMP/$target.zip"
+          done <<'ARTIFACTS'
+          16385640178 linux-x64 6c0467c17d34f311c4c7abc042ef39d4d1a06baca306920baa1664cda9a66f55
+          16385512398 mac-x64 079cc073d532cb005f050fe451e3b2a46e3ae581069ffa45405b74a77dcc31ca
+          16384553514 mac-arm64 324197accab63ccf7e6cbd32d25cbc2432a32fbddaed54adb0d99199bc0c5b21
+          16384159239 win-x64 c72214480de71838bdfa687e5aca7e4a96fa06173735e4d32771c845e224d418
+          ARTIFACTS
+      - name: Validate and assemble the four platforms and updater metadata
+        run: bun run apps/electron/scripts/release-artifacts.ts assemble release-input release-output "$RELEASE_TAG"
+      - name: Create the release tag on the exact verified main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          git push origin "$VERIFIED_SHA:refs/tags/$RELEASE_TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.type + ":" + .object.sha')" = "commit:$VERIFIED_SHA"
+      - name: Verify downloaded draft assets before publishing with the official script
+        run: bun run apps/electron/scripts/publish-release.ts release-output "$RELEASE_TAG"
