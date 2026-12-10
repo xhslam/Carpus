@@ -1,0 +1,48 @@
+name: Carpus Pi SDK acceptance
+on:
+  push:
+    branches: [fix/pi-sdk-acceptance]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Provision desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3 xvfb xauth dbus-x11 at-spi2-core
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Prepare the pinned design source
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the same verified design snapshot
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: Validate authentic design archive
+        run: bun test apps/electron/src/main/lib/design-delivery.test.ts
+      - name: Compile pinned native engine
+        working-directory: apps/electron
+        run: |
+          rustup toolchain install 1.89.0 --profile minimal
+          bun run prepare:agent-desktop
+      - name: Native CLI and actual Electron windows
+        run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts
+      - name: Build the full app without packaging or publishing
+        run: bun run electron:build
