@@ -44,5 +44,26 @@ jobs:
           bun run prepare:agent-desktop
       - name: Native CLI and actual Electron windows
         run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/main/lib/agent-desktop-host.test.ts apps/electron/src/main/lib/browser-computer-regression.test.ts
-      - name: Build the full app without packaging or publishing
+      - name: Re-run the exact 106-file comparison cohort
+        shell: bash
+        run: |
+          d=apps/electron/src/main/lib
+          printf '%s\n' apps/electron/src/main/agent*.test.ts "$d"/{agent*,*computer*,*memory*,*oauth*,channel-runtime-api-key,codex-plan-quota,design-agent-policy,windows-agent-island-surface}.test.ts "$d"/adapters/pi-*.test.ts "$d"/conversation-reference/*.test.ts packages/shared/src/types/channel.codex.test.ts packages/shared/src/utils/{mcp-transport,agent-runtime}.test.ts | LC_ALL=C sort -u > "$RUNNER_TEMP/carpus-cohort"
+          printf '%s  %s\n' 80a29110a041eca94e95fab2bc904727243ebe2bd8d3aac86ad0287a7d2da3d0 "$RUNNER_TEMP/carpus-cohort" | sha256sum -c
+          mapfile -t files < "$RUNNER_TEMP/carpus-cohort"
+          test "${#files[@]}" = 106
+          xvfb-run -a dbus-run-session -- bun test "${files[@]}"
+      - run: bun run typecheck
+      - name: Build the full app without publishing
         run: bun run electron:build
+      - name: Assemble and validate the Linux package without publishing
+        working-directory: apps/electron
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+          bunx --no-install electron-builder --linux --x64 --dir --publish never
+      - name: Launch the built Carpus package in an isolated profile
+        run: xvfb-run -a dbus-run-session -- node apps/electron/scripts/smoke-linux-package.mjs apps/electron/out/linux-unpacked/carpus

@@ -37,7 +37,7 @@
     },
     "apps/electron": {
       "name": "@carpus/electron",
-      "version": "0.19.342",
+      "version": "0.19.343",
       "dependencies": {
         "@codemirror/commands": "6.11.0",
         "@codemirror/lang-markdown": "6.5.2",

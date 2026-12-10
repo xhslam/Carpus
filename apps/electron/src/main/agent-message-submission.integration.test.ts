@@ -6,6 +6,7 @@ import type { AgentActiveSessionSnapshot, AgentExternalRunSource, AgentSendInput
 import { AgentMessageSubmissionGate } from './lib/agent-message-submission-gate'
 import { AgentQueueCoordinator } from './lib/agent-queue-coordinator'
 import { isStaleActiveQueueError } from './lib/agent-queue-routing'
+import { AgentStreamReplay } from './lib/agent-stream-replay'
 import { AgentStreamRouteRegistry } from './lib/agent-stream-route-registry'
 import { shouldStopBeforeAgentRun } from './lib/agent-stop-policy'
 import { sendAgentStreamComplete } from './lib/agent-completion-payload'
@@ -56,7 +57,10 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     productionFunction(serviceSource, 'runAgentHeadless'),
     productionFunction(serviceSource, 'stopAgent'),
     productionFunction(serviceSource, 'listActiveAgentSessionSnapshots'),
+    productionFunction(serviceSource, 'listAgentSnapshotsForWindow'),
     productionFunction(serviceSource, 'rebindActiveAgentStreams'),
+    productionFunction(serviceSource, 'registerWebContents'),
+    productionFunction(serviceSource, 'rebindWebContents'),
     productionFunction(serviceSource, 'getStreamRouteTargets'),
     productionFunction(serviceSource, 'submitOrEnqueueAgentMessage'),
     registration,
@@ -80,9 +84,23 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
   const preflightReady = Promise.withResolvers<void>()
   if (!options.holdMirror) mirrorReady.resolve()
   if (!options.holdPreflight) preflightReady.resolve()
-  const createSender = (id: number): TestSender => ({ id, isDestroyed: () => false, send: (_channel, payload) => { deliveries.push({ targetId: id, payload }) } })
-  const sender = createSender(1)
-  const streamRoutes = new AgentStreamRouteRegistry<TestSender>()
+  const destroyedSenders = new Set<number>()
+  const createSender = (id: number): TestSender => ({
+    id,
+    isDestroyed: () => destroyedSenders.has(id),
+    send: (_channel, payload) => { deliveries.push({ targetId: id, payload }) },
+  })
+  let sender = createSender(1)
+  const otherSender = createSender(99)
+  const streamRoutes = new class extends AgentStreamRouteRegistry<TestSender> {
+    override bind(sessionId: string, target: TestSender) {
+      if (options.failFirstRouteRegistration) {
+        options.failFirstRouteRegistration = false
+        throw new Error('模拟 renderer 注册流路由失败')
+      }
+      return super.bind(sessionId, target)
+    }
+  }()
   const coordinator = new AgentQueueCoordinator({
     isActive: () => active || startingAgentSessions.has('session'),
     getWebContents: () => sender as unknown as WebContents,
@@ -123,16 +141,11 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     shouldStopBeforeAgentRun,
     agentQueueCoordinator: coordinator,
     streamRoutes,
+    streamReplay: new AgentStreamReplay(),
+    detachedStreamTargets: new Map<string, TestSender>(),
+    browserController: { getFilePreviewContext: () => null }, // 本组用例没有打开 HTML 文件预览。
     streamForwarder: { clear: () => { lifecycle.push('clear-stream') } },
     eventBus: { emit: () => undefined },
-    registerWebContents: (sessionId: string, target: TestSender) => {
-      if (options.failFirstRouteRegistration) {
-        options.failFirstRouteRegistration = false
-        throw new Error('模拟 renderer 注册流路由失败')
-      }
-      return streamRoutes.bind(sessionId, target)
-    },
-    rebindWebContents: (sessionId: string, target: TestSender) => streamRoutes.rebind(sessionId, target),
     updateAgentSessionMeta: () => undefined,
     getAgentSessionMeta: () => ({ id: 'session' }),
     getSessionMetaForRenderer: () => ({ id: 'session' }),
@@ -192,6 +205,7 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
   const sendHandler: SendHandler = handler
   return {
     send: (input: AgentSendInput) => sendHandler({ sender }, input),
+    sendFromOtherWindow: (input: AgentSendInput) => sendHandler({ sender: otherSender }, input),
     startDesktop: (input: RunInput) => service.runAgent(input, sender),
     releaseMirror: () => mirrorReady.resolve(),
     releasePreflight: () => preflightReady.resolve(),
@@ -204,7 +218,14 @@ function createSubmissionHarness(options: { holdMirror?: boolean; holdPreflight?
     deliveries,
     outboxFailures,
     snapshots: () => service.listActiveAgentSessionSnapshots(),
-    reload: () => service.rebindActiveAgentStreams(createSender(2)),
+    refresh: () => service.rebindActiveAgentStreams(sender),
+    otherWindow: () => service.rebindActiveAgentStreams(otherSender),
+    reload: () => {
+      // 替换主窗口时旧 WebContents 已销毁；普通页面刷新则沿用同一对象。
+      destroyedSenders.add(sender.id)
+      sender = createSender(sender.id + 1)
+      return service.rebindActiveAgentStreams(sender)
+    },
     isReserved: () => startingAgentSessions.has('session') || preparingAgentSessions.has('session'),
     queue: () => coordinator.snapshot('session'),
     async dispose() {
@@ -236,8 +257,8 @@ describe('Given renderer 经真实 SEND_MESSAGE IPC 提交到主进程', () => {
     try {
       const submission = observeSend(harness.send(message('first')))
       await flushSubmissionMicrotasks()
-      expect(harness.runs).toHaveLength(1)
       expect(submission.failure).toBeUndefined()
+      expect(harness.runs).toHaveLength(1)
       expect(submission.result).toEqual({ disposition: 'sent' })
       expect(harness.lifecycle).toEqual(['start:first'])
     } finally { await harness.dispose() }
@@ -276,12 +297,12 @@ describe('Given renderer 经真实 SEND_MESSAGE IPC 提交到主进程', () => {
     const harness = createSubmissionHarness()
     try {
       const first = observeSend(harness.send(message('first')))
-      const duplicate = observeSend(harness.send(message('first')))
+      const duplicate = observeSend(harness.sendFromOtherWindow(message('first')))
       await flushSubmissionMicrotasks()
       expect(first.result).toEqual({ disposition: 'sent' })
       expect(duplicate.result).toEqual({ disposition: 'already_accepted' })
       const next = observeSend(harness.send(message('next')))
-      const nextDuplicate = observeSend(harness.send(message('next')))
+      const nextDuplicate = observeSend(harness.sendFromOtherWindow(message('next')))
       await flushSubmissionMicrotasks()
       expect(next.result).toEqual({ disposition: 'sent' })
       expect(nextDuplicate.result).toEqual({ disposition: 'already_accepted' })
@@ -406,6 +427,23 @@ describe('Given renderer 经真实 SEND_MESSAGE IPC 提交到主进程', () => {
       observeSend(harness.send(message('next')))
       await flushSubmissionMicrotasks()
       expect(harness.runs.map(({ input }) => input.userMessageUuid)).toEqual(['next'])
+    } finally { await harness.dispose() }
+  })
+  test('When 无关窗口请求重绑 Then 不返回会话快照，且终态仍只投递给主窗口', async () => {
+    const harness = createSubmissionHarness({ holdMirror: true })
+    try {
+      const first = observeSend(harness.send(message('first')))
+      await flushSubmissionMicrotasks()
+      expect(first.result).toEqual({ disposition: 'sent' })
+      expect(harness.snapshots()).toHaveLength(1)
+      expect(harness.refresh()).toEqual(harness.snapshots())
+      expect(harness.otherWindow()).toEqual([])
+      harness.releaseMirror()
+      await flushSubmissionMicrotasks()
+      harness.runs[0]!.finishModel()
+      await flushSubmissionMicrotasks()
+      expect(harness.deliveries).toContainEqual({ targetId: 1, payload: expect.objectContaining({ sessionId: 'session', runGeneration: 1 }) })
+      expect(harness.deliveries.some(({ targetId }) => targetId === 99)).toBe(false)
     } finally { await harness.dispose() }
   })
   test('When 镜像初始化期间 renderer 重载 Then 恢复启动快照并把终态投递到新窗口，cleanup 不再恢复为运行', async () => {
