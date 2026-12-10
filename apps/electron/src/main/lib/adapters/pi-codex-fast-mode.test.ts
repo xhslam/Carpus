@@ -1,6 +1,8 @@
+import * as pi from '@earendil-works/pi-ai/compat'
 import { describe, expect, test } from 'bun:test'
 import {
   injectCodexFastMode,
+  streamCodexFastMode,
   withCodexFastModeServiceTier,
 } from './pi-codex-request-settings'
 import { injectOpenAIReasoningLevel } from './pi-openai-reasoning-request-settings'
@@ -79,6 +81,25 @@ describe('Pi Codex request settings', () => {
       reasoning: { effort: 'high', summary: 'auto' },
     })
   })
+
+  test.each(['gpt-6-astra', 'gpt-6.2-astra'])(
+    'Given Fast Mode 会话当前为 %s When 构建真实 Pi 请求 Then 保留所选推理强度且只给支持型号 priority',
+    async (id) => {
+      const model = pi.getModels('openai-codex').find(entry => entry.id === id)!
+      const token = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } })).toString('base64url')
+      for (const reasoning of ['high', 'max'] as const) {
+        let body: unknown
+        const result = await streamCodexFastMode(pi, model, { messages: [] }, {
+          apiKey: `test.${token}.test`, reasoning,
+          onPayload: payload => { body = payload; throw new Error('stop-before-network') },
+        }).result()
+        expect(result.errorMessage).toContain('stop-before-network')
+        expect(body).toMatchObject({ model: id, reasoning: { effort: reasoning } })
+        if (id === 'gpt-6-astra') expect(body).toHaveProperty('service_tier', 'priority')
+        else expect(body).not.toHaveProperty('service_tier')
+      }
+    },
+  )
 
   test('Given non-object payload When injecting Then leaves payload unchanged', () => {
     expect(injectCodexFastMode('not-a-request')).toBe('not-a-request')

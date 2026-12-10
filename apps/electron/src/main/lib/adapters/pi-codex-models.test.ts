@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as sdk from '@earendil-works/pi-coding-agent'
 import type { Api, CredentialStore, Model } from '@earendil-works/pi-ai'
-import { streamSimple } from '@earendil-works/pi-ai/compat'
+import { getModels, streamSimple } from '@earendil-works/pi-ai/compat'
 import { CodexModelStore } from './pi-codex-model-store'
 import { buildCodexModel, refreshCodexModels } from './pi-model-registry'
 
@@ -161,7 +161,7 @@ describe('ChatGPT 订阅模型在线检测', () => {
     const { model } = await buildCodexModel(scopedSdk, { model: 'gpt-6.1-terra', codexOAuthCredentials: credentials })
     expect(model.id).toBe('gpt-6.1-terra')
     expect(model.name).toBe('GPT-6.1 Terra')
-    expect(model.contextWindow).toBe(272_000)
+    expect(model.contextWindow).toBe(500_000)
 
     // 非法邻近 ID 抛出未找到错误，不被偷偷泛化
     await expect(buildCodexModel(scopedSdk, { model: 'gpt-6.1-terra-preview', codexOAuthCredentials: credentials }))
@@ -172,7 +172,7 @@ describe('ChatGPT 订阅模型在线检测', () => {
     ['gpt-6.2-astra', 'GPT-6.2 Astra', 272_000],
     ['gpt-6.2-sol', 'GPT-6.2 Sol', 500_000],
   ] as const) {
-    test(`Given 旧 SDK When 刷新并离线构建 ${id} Then 保留真实 ID 和非 none 推理`, async () => {
+    test(`Given Pi 1.9 原生目录 When 刷新并离线构建 ${id} Then 保留真实 ID 和非 none 推理`, async () => {
       const store = createStore()
       const runtime = await createRuntime(store, () => new Response('unavailable', { status: 503 }))
       expect((await refreshCodexModels(runtime)).some((model) => model.id === id)).toBe(true)
@@ -186,6 +186,8 @@ describe('ChatGPT 订阅模型在线检测', () => {
       }
       const { model } = await buildCodexModel(scopedSdk, { model: id, codexOAuthCredentials: credentials })
       expect(model).toMatchObject({ id, name, contextWindow, maxTokens: 128_000, input: ['text', 'image'] })
+      // 目录的 off:null 不能覆盖低档请求兜底，也不能被请求构建反向污染。
+      expect(getModels('openai-codex').find(entry => entry.id === id)?.thinkingLevelMap?.off).toBeNull()
       expect(model.thinkingLevelMap?.off).toBe('low')
       // 在 SDK onPayload 边界截断，验证最终请求体且绝不发送真实网络请求。
       const tokenPayload = Buffer.from(JSON.stringify({

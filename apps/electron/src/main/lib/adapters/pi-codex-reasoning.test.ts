@@ -101,7 +101,8 @@ describe('ChatGPT 订阅推理滑杆能力', () => {
     expect(terra61).toBeDefined()
     expect(terra61?.id).toBe('gpt-6.1-terra')
     expect(terra61?.name).toBe('GPT-6.1 Terra')
-    expect(terra61?.contextWindow).toBe(272_000)
+    expect(terra61?.contextWindow).toBe(500_000)
+    expect(terra61).toEqual(getModels('openai-codex').find(model => model.id === 'gpt-6.1-terra'))
     expect(terra61?.maxTokens).toBe(128_000)
 
     const capability = await resolvePiReasoningCapability('openai-codex', 'gpt-6.1-terra')

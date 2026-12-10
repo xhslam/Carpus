@@ -952,7 +952,13 @@ export async function buildCodexModel(sdk: PiSdk, input: CodexModelInput) {
     }
     throw new Error('未找到可用的 ChatGPT (Codex) 模型，请确认已登录并升级 Pi 运行时')
   }
-  return { modelRuntime, model }
+  // 1.9 原生目录用 off:null 表示 6.2 不支持关闭推理。仅在构建请求时把未指定
+  // 的 effort 映射到 low；否则 streamSimple 省略 reasoning，让服务端自行选档。
+  // 不覆盖在线目录、费用、上下文窗口或任何已配置的显式推理档位。
+  const requestModel = isGpt62Model(model.id) && model.thinkingLevelMap?.off === null
+    ? { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, off: 'low' } }
+    : model
+  return { modelRuntime, model: requestModel }
 }
 
 /** 在线刷新仅针对 Codex；超时或失败时沿用 Pi 恢复的缓存和 Carpus 补充目录。 */
