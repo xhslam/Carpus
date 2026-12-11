@@ -45,8 +45,9 @@ beforeAll(async () => {
       async toggle(){document.querySelector('[data-process-group-toggle]').click();await this.wait(360);return this.read();}
     };
   `, {
-    mainProcessSetup: `require('electron').ipcMain.handle('trace-capture', async (event, theme) => { const image = await BrowserWindow.fromWebContents(event.sender).webContents.capturePage(); require('node:fs').writeFileSync(require('node:path').join(require('node:os').tmpdir(), 'carpus-trace-' + theme + '.png'), image.toPNG()); });`,
-    preloadSource: `require('electron').contextBridge.exposeInMainWorld('traceCapture', theme => require('electron').ipcRenderer.invoke('trace-capture', theme));`,
+    mainWindowSetup: 'if (process.env.CARPUS_TRACE_VISIBLE) window.showInactive();',
+    mainProcessSetup: `require('electron').ipcMain.handle('trace-reduce-motion', async event => { const d = event.sender.debugger; d.attach('1.3'); await d.sendCommand('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]}); }); require('electron').ipcMain.handle('trace-capture', async (event, theme) => { const image = await BrowserWindow.fromWebContents(event.sender).webContents.capturePage(); require('node:fs').writeFileSync(require('node:path').join(require('node:os').tmpdir(), 'carpus-trace-' + theme + '.png'), image.toPNG()); });`,
+    preloadSource: `require('electron').contextBridge.exposeInMainWorld('traceCapture', theme => require('electron').ipcRenderer.invoke('trace-capture', theme)); require('electron').contextBridge.exposeInMainWorld('traceReduceMotion', () => require('electron').ipcRenderer.invoke('trace-reduce-motion'));`,
   })
 }, 60_000)
 afterAll(async () => { await renderer?.dispose() })
@@ -176,7 +177,7 @@ describe('Given 可折叠执行过程时间线', () => {
     expect(snapshot.spinners).toBe(3)
   }, 30_000)
 
-  test('When 深色时间线显示多种状态 Then 节点为紧凑圆点并为工具行显示图标与折叠箭头', async () => {
+  test('When 深色时间线显示多种状态 Then 命令使用固定大小的状态区并保留图标与折叠箭头', async () => {
     const view = await renderer.run<{
       size: string[][]; colors: string[]; backgrounds: string[]; icons: number;
       header: { expanded: string; glyph: string; label: string }; rows: string[]; rowHeights: number[]; fontSizes: string[];
@@ -191,7 +192,7 @@ describe('Given 可折叠执行过程时间线', () => {
         textColor:rows[0]&&getComputedStyle(rows[0]).color,lineColor:getComputedStyle(document.querySelector('[data-process-step-connector]')).backgroundColor,
         summaries:[...document.querySelectorAll('[data-process-step-note]')].map(e=>e.textContent),rowIcons:rows.reduce((count,e)=>count+e.querySelectorAll('svg').length,0)};
     `)
-    expect(view.size).toEqual(Array(4).fill(['4px', '4px']))
+    expect(view.size).toEqual(Array(4).fill(['10px', '10px']))
     expect(view.colors[0]).not.toBe(view.colors[1])
     expect(view.backgrounds.slice(2)).toEqual(['rgba(0, 0, 0, 0)', 'rgba(0, 0, 0, 0)'])
     expect(view.icons).toBe(0)
@@ -205,6 +206,57 @@ describe('Given 可折叠执行过程时间线', () => {
     expect(view.lineColor).toBe('rgba(240, 238, 230, 0.12)')
     expect(view.summaries).toEqual([])
     expect(view.rowIcons).toBe(8)
+  }, 30_000)
+
+  test('命令的圆环真实旋转；结束时在同一节点渐变，普通思考不动', async () => {
+    const view = await renderer.run<{
+      moving: boolean; sameNode: boolean; transitioned: boolean; ring: string[];
+      colors: string[]; finalDots: string[]; neutralSize: string; neutralAnimation: string
+    }>(`
+      const api = window.timeline, blocks = [...${tools}, {type:'thinking',thinking:'正在整理结果'}];
+      await api.render({blocks});
+      const markers = () => [...document.querySelectorAll('[data-process-step-indicator]')];
+      const [first] = markers(), getRing = e => getComputedStyle(e, '::before');
+      const start = getRing(first).transform, startColor = getComputedStyle(first).color;
+      await api.wait(90);
+      const moving = start !== getRing(first).transform;
+      await window.traceCapture('command-running');
+      const finishing = api.render({blocks, results:[{id:'a'},{id:'b',text:'failed',error:true}]});
+      let transitioned = false;
+      for (let i = 0; i < 20; i++) {
+        await api.wait(12);
+        if (first.dataset.status === 'success' && first.getAnimations().some(a => a.transitionProperty === 'color')) {
+          transitioned = true; break;
+        }
+      }
+      await finishing;
+      await window.traceCapture('command-outcome');
+      const nodes = markers();
+      return {moving, sameNode:nodes[0]===first, transitioned,
+        ring:nodes.map(e=>getRing(e).animationName), colors:[startColor,...nodes.slice(0,2).map(e=>getComputedStyle(e).color)],
+        finalDots:nodes.slice(0,2).map(e=>getComputedStyle(e,'::after').opacity),
+        neutralSize:getComputedStyle(nodes[2]).width, neutralAnimation:getRing(nodes[2]).animationName};
+    `)
+    expect(view.moving).toBe(true)
+    expect(view.sameNode).toBe(true)
+    expect(view.transitioned).toBe(true)
+    expect(view.colors[0]).not.toBe(view.colors[1])
+    expect(view.colors[1]).not.toBe(view.colors[2])
+    expect(view.ring).toEqual(['none', 'none', 'none'])
+    expect(view.finalDots).toEqual(['1', '1'])
+    expect(view.neutralSize).toBe('4px')
+    expect(view.neutralAnimation).toBe('none')
+  }, 30_000)
+
+  test('减少动态效果时运行环可见但不旋转', async () => {
+    const view = await renderer.run<{ reduced: boolean; ring: string; opacity: string; transition: string }>(`
+      await window.traceReduceMotion();
+      await window.timeline.render({blocks:[{type:'tool_use',id:'a',name:'PowerShell',input:{command:'Get-Location'}}]});
+      const marker = document.querySelector('[data-process-step-indicator]');
+      const ring = getComputedStyle(marker, '::before');
+      return {reduced:matchMedia('(prefers-reduced-motion: reduce)').matches,ring:ring.animationName,opacity:ring.opacity,transition:ring.transitionDuration};
+    `)
+    expect(view).toEqual({reduced:true,ring:'none',opacity:'1',transition:'0s'})
   }, 30_000)
 
   test('When 思考包含多行 Then 默认单行淡色斜体，可展开完整原文并恢复紧凑高度', async () => {
