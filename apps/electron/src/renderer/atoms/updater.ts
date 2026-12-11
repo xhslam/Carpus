@@ -56,14 +56,10 @@ export function initializeUpdater(
     return () => {}
   }
 
-  // 获取初始状态
-  updater.getStatus().then(setStatus).catch(() => {
-    // IPC 调用失败（updater 主进程端未注册），保持 idle
-  })
-
-  // 订阅状态变化
-  const cleanup = updater.onStatusChanged(setStatus)
-  return cleanup
+  let stale = false
+  const cleanup = updater.onStatusChanged(status => { stale = true; setStatus(status) })
+  updater.getStatus().then(status => { if (!stale) setStatus(status) }).catch(() => {})
+  return () => { stale = true; cleanup() }
 }
 
 /** 手动检查更新 */

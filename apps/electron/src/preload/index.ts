@@ -982,6 +982,10 @@ export interface ElectronAPI extends DesignWorkbenchAPI {
   /** 更新 API */
   updater?: {
     checkForUpdates: () => Promise<void>
+    download: () => Promise<void>
+    skip: () => Promise<boolean>
+    getPreferences: () => Promise<import('../main/lib/updater/update-preferences').UpdatePreferences>
+    setPreferences: (changes: Partial<Pick<import('../main/lib/updater/update-preferences').UpdatePreferences, 'frequency' | 'autoDownload'>>) => Promise<import('../main/lib/updater/update-preferences').UpdatePreferences>
     getStatus: () => Promise<{
       status: 'idle' | 'checking' | 'available' | 'downloading' | 'downloaded' | 'not-available' | 'error'
       version?: string
@@ -2484,6 +2488,10 @@ const electronAPI: ElectronAPI = {
   // 自动更新
   updater: {
     checkForUpdates: () => ipcRenderer.invoke('updater:check'),
+    download: () => ipcRenderer.invoke('updater:download'),
+    skip: () => ipcRenderer.invoke('updater:skip'),
+    getPreferences: () => ipcRenderer.invoke('updater:get-preferences'),
+    setPreferences: changes => ipcRenderer.invoke('updater:set-preferences', changes),
     getStatus: () => ipcRenderer.invoke('updater:get-status'),
     onStatusChanged: (callback) => {
       const listener = (_event: Electron.IpcRendererEvent, status: Parameters<typeof callback>[0]): void => callback(status)

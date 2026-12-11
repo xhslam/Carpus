@@ -13,9 +13,10 @@ interface Manager {
   waitExitThenApplyUpdate(update: UpdateInfo | VelopackAsset, silent: boolean, restart: boolean): void
 }
 
-export function createWindowsUpdater(manager: Manager, currentVersion: string, setStatus: (status: UpdateStatus) => void, options?: { apply: (asset: VelopackAsset) => Promise<void> }) {
+export function createWindowsUpdater(manager: Manager, currentVersion: string, setStatus: (status: UpdateStatus) => void, options?: { apply: (asset: VelopackAsset) => Promise<void>; shouldDownload?: (version: string) => boolean; onCheckComplete?: () => void }) {
   let downloaded: VelopackAsset | null = null
   let operation: Promise<void> | null = null
+  let available: UpdateInfo | null = null
   const appId = 'com.carpus.app'
   const valid = (asset: VelopackAsset) => {
     const stem = `${appId}-${asset.Version}`
@@ -23,8 +24,7 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
       && isNewerVersion(asset.Version, currentVersion)
       && [`${stem}-full.nupkg`, `${stem}-win-full.nupkg`].includes(asset.FileName)
   }
-  async function run(): Promise<void> {
-    let replacing = false
+  async function check(): Promise<void> {
     try {
       const pending = options ? null : manager.getUpdatePendingRestart() // 已缓存包必须先由正式 feed 确认
       if (pending && valid(pending) && pending.Version !== downloaded?.Version) {
@@ -32,7 +32,9 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
         setStatus({ status: 'downloaded', version: pending.Version })
       } else if (!downloaded) setStatus({ status: 'checking' })
       const update = await manager.checkForUpdatesAsync()
+      options?.onCheckComplete?.()
       if (!update) {
+        available = null
         if (!downloaded) setStatus({ status: 'not-available' })
         return
       }
@@ -42,7 +44,19 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
         if (options) setStatus({ status: 'downloaded', version: downloaded.Version })
         return
       }
-      replacing = true
+      available = update
+      setStatus({ status: 'available', version: asset.Version, releaseNotes: asset.NotesMarkdown })
+      if (options?.shouldDownload?.(asset.Version) ?? true) await download()
+    } catch (error) {
+      console.warn('[更新-Velopack]', error)
+      if (!downloaded) setStatus({ status: 'error', error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+  async function download(): Promise<void> {
+    const update = available
+    if (!update) return
+    const asset = update.TargetFullRelease
+    try {
       downloaded = null
       const total = asset.Size
       const started = Date.now()
@@ -57,12 +71,16 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
       setStatus({ status: 'downloaded', version: asset.Version })
     } catch (error) {
       console.warn('[更新-Velopack]', error)
-      if (!downloaded || replacing) setStatus({ status: 'error', error: error instanceof Error ? error.message : String(error) })
+      setStatus({ status: 'error', error: error instanceof Error ? error.message : String(error) })
     }
   }
   return {
     check(): Promise<void> {
-      return operation ??= run().finally(() => { operation = null })
+      return operation ??= check().finally(() => { operation = null })
+    },
+    download(): Promise<void> {
+      if (operation) return operation
+      return operation = download().finally(() => { operation = null })
     },
     apply(): void | Promise<void> {
       if (!downloaded) throw new Error('Windows 更新包尚未就绪')
@@ -73,11 +91,12 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
   }
 }
 
-export function createInstalledWindowsUpdater(version: string, setStatus: (status: UpdateStatus) => void) {
+export function createInstalledWindowsUpdater(version: string, setStatus: (status: UpdateStatus) => void, shouldDownload: (version: string) => boolean, onCheckComplete: () => void) {
   const { GithubSource, UpdateManager } = require('velopack') as typeof import('velopack')
   const { owner, repo } = GITHUB_RELEASE_REPO
   const manager = new UpdateManager(new GithubSource(`https://github.com/${owner}/${repo}`))
   return createWindowsUpdater(manager, version, setStatus, {
+    shouldDownload, onCheckComplete,
     apply: asset => startWindowsUpdateHandoff(process.execPath, process.resourcesPath, version, asset),
   })
 }

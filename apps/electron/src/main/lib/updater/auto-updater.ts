@@ -1,7 +1,7 @@
 /**
  * 自动更新核心模块
  *
- * 检测新版本 → 自动后台下载 → Agent 空闲时自动重启安装。
+ * 检测新版本 → 按偏好下载 → 用户确认重启，再等待活跃任务完成。
  * 自动更新仅在打包后的生产环境中启用。
  */
 
@@ -13,20 +13,53 @@ import { dirname, join, resolve } from 'node:path'
 import type { UpdateStatus } from './updater-types'
 import { UPDATER_IPC_CHANNELS } from './updater-types'
 import { createIdleInstallScheduler, resolveAutomaticInstallStatus } from './idle-install-scheduler'
+import { readUpdatePreferences, writeUpdatePreferences, shouldCheckOnStartup, parseUpdatePreferences, type UpdatePreferences } from './update-preferences'
 import { isNewerVersion } from './version'
 import { resolveUpdateConfigPath } from './update-config'
 import { createUpdateCacheCleanup, getDefaultUpdaterBaseCacheDirectory, resolveManagedPendingFile, shouldDeferUpdateCacheCleanup } from './update-cache-cleanup'
 import { createUpdateInstallCoordinator } from './update-install-coordinator'
-import { createInstalledWindowsUpdater, shouldDeferWindowsInstall } from './windows-updater'
+import { createInstalledWindowsUpdater } from './windows-updater'
 
 /** 当前更新状态 */
 let currentStatus: UpdateStatus = { status: 'idle' }
 
 /** 主窗口引用 */
-let win: BrowserWindow | null = null
 
 /** 定时检查定时器 */
-let checkInterval: ReturnType<typeof setInterval> | null = null
+let startupTimer: ReturnType<typeof setTimeout> | null = null
+let probe: Promise<void> | null = null
+const prefsPath = () => join(app.getPath('userData'), 'update-preferences.json')
+export const getUpdatePreferences = () => readUpdatePreferences(prefsPath())
+function recordChecked() {
+  try { writeUpdatePreferences(prefsPath(), { ...getUpdatePreferences(), lastCheck: Date.now() }) }
+  catch (error) { console.warn('[更新] 记录检查时间失败:', error) }
+}
+export function changeUpdatePreferences(changes: unknown): UpdatePreferences {
+  const old = getUpdatePreferences()
+  if (!changes || typeof changes !== 'object') return old
+  const { autoDownload, frequency } = changes as Partial<UpdatePreferences>
+  const prefs = parseUpdatePreferences({ ...old, autoDownload: autoDownload ?? old.autoDownload, frequency: frequency ?? old.frequency })
+  writeUpdatePreferences(prefsPath(), prefs)
+  if (prefs.autoDownload && !old.autoDownload) void requestUpdateDownload().catch(console.error)
+  return prefs
+}
+export function skipAvailableUpdate(): boolean {
+  if (currentStatus.status !== 'available') return false
+  writeUpdatePreferences(prefsPath(), { ...getUpdatePreferences(), skipVersion: currentStatus.version })
+  setStatus({ status: 'idle' })
+  return true
+}
+function shouldDownload(version: string): boolean {
+  const prefs = getUpdatePreferences()
+  return prefs.autoDownload && version !== prefs.skipVersion
+}
+export async function requestUpdateDownload(): Promise<void> {
+  if (!app.isPackaged || isUpdateInstallPreparing() || isUpdateInstallReady()) return
+  if (probe) await probe
+  if (currentStatus.status !== 'available') return
+  if (process.platform === 'win32') await windowsUpdater?.download()
+  else downloadAvailableUpdate(currentStatus.version)
+}
 
 /** 新版窗口稳定后执行的更新缓存清理定时器。 */
 let appliedUpdateCacheCleanupTimer: ReturnType<typeof setTimeout> | null = null
@@ -42,7 +75,6 @@ let activeDownloadVersion: string | null = null
 
 let manualInstallReason: string | undefined
 let downloadedUpdateFile: string | null = null
-let pausedUpdateVersion: string | undefined
 let windowsUpdater: ReturnType<typeof createInstalledWindowsUpdater> | undefined
 
 /** 由 Agent 服务注入，覆盖所有窗口/后台 Agent 的运行状态。 */
@@ -72,15 +104,17 @@ const idleInstallScheduler = createIdleInstallScheduler({
 
 /** 更新状态并推送给渲染进程 */
 function setStatus(status: UpdateStatus): void {
+  if (status.status === 'available' && status.version === getUpdatePreferences().skipVersion) status = { status: 'idle' }
   status = resolveAutomaticInstallStatus(status, {
-    pausedVersion: pausedUpdateVersion,
     manualReason: manualInstallReason,
-    defer: status.status === 'downloaded' && process.platform === 'win32' && shouldDeferWindowsInstall(status.version),
+
   })
   currentStatus = status
   if (status.status === 'downloaded' && status.installScheduled) idleInstallScheduler.request()
   else idleInstallScheduler.cancel()
-  if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
+  for (const window of BrowserWindow.getAllWindows()) {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) window.webContents.send(UPDATER_IPC_CHANNELS.ON_STATUS_CHANGED, status)
+  }
 }
 
 const updateInstallCoordinator = createUpdateInstallCoordinator({
@@ -139,7 +173,10 @@ function handleDownloadFailure(err: unknown): void {
 }
 
 /** 开始下载已确认需要替换的最新更新。 */
-function downloadAvailableUpdate(): void {
+function downloadAvailableUpdate(version: string): void {
+  if (activeDownloadVersion) return
+  activeDownloadVersion = version
+  setStatus({ status: 'downloading', version, progress: { percent: 0, transferred: 0, total: 0, bytesPerSecond: 0 } })
   void autoUpdater.downloadUpdate().catch(handleDownloadFailure)
 }
 
@@ -147,12 +184,11 @@ function downloadAvailableUpdate(): void {
  * 绑定更新器所需的主窗口与 Agent 状态。
  */
 export function configureUpdater(
-  mainWindow: BrowserWindow,
+  _mainWindow: BrowserWindow,
   options?: { hasActiveAgents?: () => boolean; prepareForInstall?: () => Promise<void> },
 ): void {
   hasActiveAgents = options?.hasActiveAgents ?? hasActiveAgents
   prepareForInstall = options?.prepareForInstall ?? prepareForInstall
-  win = mainWindow
 }
 
 /** 获取当前更新状态 */
@@ -161,11 +197,16 @@ export function getUpdateStatus(): UpdateStatus {
 }
 
 /** 手动触发检查更新 */
-export async function checkForUpdates(): Promise<void> {
+export function checkForUpdates(): Promise<void> {
+  return probe ??= performCheck().finally(() => { probe = null })
+}
+
+async function performCheck(): Promise<void> {
   if (!app.isPackaged || isUpdateInstallPreparing() || isUpdateInstallReady()) return
+  if ((currentStatus.status === 'downloaded' && currentStatus.installScheduled) || activeDownloadVersion) return
   if (process.platform === 'win32') {
     try {
-      windowsUpdater ??= createInstalledWindowsUpdater(app.getVersion(), setStatus)
+      windowsUpdater ??= createInstalledWindowsUpdater(app.getVersion(), setStatus, shouldDownload, recordChecked)
       await windowsUpdater.check()
     } catch (error) {
       console.warn('[更新-Velopack] 初始化失败:', error)
@@ -192,7 +233,7 @@ export async function checkForUpdates(): Promise<void> {
     await autoUpdater.checkForUpdates()
   } catch (err) {
     console.error('[更新] 检查更新失败:', err)
-    if (downloadedStatusDuringCheck) {
+    if (downloadedStatusDuringCheck || currentStatus.status === 'downloaded') {
       console.warn('[更新] 保留已下载更新，稍后继续检查是否有新版')
       downloadedStatusDuringCheck = null
       return
@@ -220,7 +261,6 @@ export function installWhenIdle(): boolean {
   }
 
   console.log('[更新] 已请求空闲安装，等待所有 Agent 结束')
-  pausedUpdateVersion = undefined
   setStatus({ ...currentStatus, installScheduled: true })
   return true
 }
@@ -239,7 +279,6 @@ export function revealDownloadedUpdate(): boolean {
 export function cancelIdleInstall(): void {
   idleInstallScheduler.cancel()
   if (currentStatus.status === 'downloaded' && currentStatus.installScheduled) {
-    pausedUpdateVersion = currentStatus.version
     setStatus({ ...currentStatus, installScheduled: false })
   }
   console.log('[更新] 已取消空闲安装请求')
@@ -280,10 +319,8 @@ function quitAndInstall(): void {
 
 /** 清理更新器资源（定时器等） */
 export function cleanupUpdater(): void {
-  if (checkInterval) {
-    clearInterval(checkInterval)
-    checkInterval = null
-  }
+  if (startupTimer) clearTimeout(startupTimer)
+  startupTimer = null
   if (appliedUpdateCacheCleanupTimer) {
     clearTimeout(appliedUpdateCacheCleanupTimer)
     appliedUpdateCacheCleanupTimer = null
@@ -382,6 +419,7 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
   })
 
   autoUpdater.on('update-available', (info) => {
+    recordChecked()
     const downloadedStatus = downloadedStatusDuringCheck
       ?? (currentStatus.status === 'downloaded' ? currentStatus : null)
 
@@ -392,7 +430,6 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
     }
 
     downloadedStatusDuringCheck = null
-    activeDownloadVersion = info.version
     console.log('[更新] 发现新版本:', info.version)
     setStatus({
       status: 'available',
@@ -401,7 +438,7 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
         ? info.releaseNotes
         : undefined,
     })
-    downloadAvailableUpdate()
+    if (shouldDownload(info.version)) downloadAvailableUpdate(info.version)
   })
 
   autoUpdater.on('download-progress', (progress) => {
@@ -431,6 +468,7 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
   })
 
   autoUpdater.on('update-not-available', () => {
+    recordChecked()
     if (downloadedStatusDuringCheck) {
       console.log('[更新] 已下载版本仍是最新，保留现有安装包')
       downloadedStatusDuringCheck = null
@@ -447,7 +485,7 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
     }
 
     console.error('[更新] 更新出错:', err)
-    if (downloadedStatusDuringCheck) {
+    if (downloadedStatusDuringCheck || currentStatus.status === 'downloaded') {
       console.warn('[更新] 保留已下载更新，稍后继续检查是否有新版')
       downloadedStatusDuringCheck = null
       return
@@ -462,35 +500,15 @@ export function initAutoUpdater(mainWindow: BrowserWindow): void {
 }
 
 function startUpdateChecks(mainWindow: BrowserWindow, onClose?: () => void): void {
-  // 启动后延迟 10 秒首次检查
-  const firstCheck = setTimeout(() => {
-    console.log('[更新] 首次自动检查更新')
-    void checkForUpdates()
-  }, 10_000)
-
-  // 每 30 分钟自动检查一次；已下载版本也会检查，发现更高版本即自动替换下载。
-  checkInterval = setInterval(() => {
-    console.log('[更新] 定时自动检查更新')
-    void checkForUpdates()
-  }, 30 * 60 * 1000)
-
-  // 窗口关闭时清理定时器
-  mainWindow.on('closed', () => {
-    clearTimeout(firstCheck)
-    onClose?.()
-    if (checkInterval) {
-      clearInterval(checkInterval)
-      checkInterval = null
+  let retries = 0
+  async function automaticCheck(): Promise<void> {
+    startupTimer = null
+    if (mainWindow.isDestroyed() || getUpdatePreferences().frequency === 'manual') return
+    await checkForUpdates()
+    if (currentStatus.status === 'error' && !mainWindow.isDestroyed() && retries < 3 && getUpdatePreferences().frequency !== 'manual') {
+      startupTimer = setTimeout(() => { void automaticCheck() }, 5_000 * 2 ** retries++)
     }
-    if (appliedUpdateCacheCleanupTimer) {
-      clearTimeout(appliedUpdateCacheCleanupTimer)
-      appliedUpdateCacheCleanupTimer = null
-    }
-    downloadedStatusDuringCheck = null
-    activeDownloadVersion = null
-    idleInstallScheduler.dispose()
-    win = null
-  })
-
-  console.log('[更新] 自动更新模块已初始化（自动下载最新版本，支持空闲时安装）')
+  }
+  if (shouldCheckOnStartup(getUpdatePreferences())) startupTimer = setTimeout(() => { void automaticCheck() }, 2_000)
+  mainWindow.on('closed', () => { onClose?.(); cleanupUpdater() })
 }

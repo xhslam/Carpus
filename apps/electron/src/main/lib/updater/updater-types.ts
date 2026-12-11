@@ -29,6 +29,10 @@ export interface DownloadProgress {
 /** 更新 IPC 通道常量 */
 export const UPDATER_IPC_CHANNELS = {
   CHECK_FOR_UPDATES: 'updater:check',
+  DOWNLOAD: 'updater:download',
+  SKIP: 'updater:skip',
+  GET_PREFERENCES: 'updater:get-preferences',
+  SET_PREFERENCES: 'updater:set-preferences',
   GET_STATUS: 'updater:get-status',
   ON_STATUS_CHANGED: 'updater:status-changed',
   INSTALL_WHEN_IDLE: 'updater:install-when-idle',

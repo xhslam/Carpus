@@ -71,10 +71,10 @@ export function createIdleInstallScheduler({
   return { request, cancel, dispose: cancel }
 }
 
-/** 下载成功默认排队；用户取消、平台不能自动安装或近期失败时保留设置中的手动入口。 */
-export function resolveAutomaticInstallStatus(status: UpdateStatus, options: { pausedVersion?: string; manualReason?: string; defer?: boolean }): UpdateStatus {
+/** 只有用户明确请求后才安排安装；完成下载本身绝不重启。 */
+export function resolveAutomaticInstallStatus(status: UpdateStatus, options: { manualReason?: string }): UpdateStatus {
   if (status.status !== 'downloaded') return status
   return { ...status, manualInstallReason: options.manualReason,
-    installScheduled: !options.manualReason && (status.installScheduled ?? (!options.defer && options.pausedVersion !== status.version)),
+    installScheduled: !options.manualReason && status.installScheduled === true,
   }
 }
