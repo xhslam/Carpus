@@ -1,5 +1,38 @@
 ﻿# Carpus Windows 更新：在同盘的安装根旁准备新版；不进入用户数据目录。
 $ErrorActionPreference = 'Stop'
+# libuv assigns its direct non-detached Windows children to a kill-on-parent-exit
+# job. The small relay may die with Electron; the worker is created by Windows
+# through .NET, outside that job (SILENT_BREAKAWAY_OK). All installation work,
+# lock ownership, digest verification and both replies belong to the worker.
+if ($env:CARPUS_UPDATE_STAGE -ceq 'relay' -and $env:CARPUS_HANDOFF_TOKEN) {
+  $worker = $null
+  try {
+    $fixedScript = [IO.Path]::GetFullPath($MyInvocation.MyCommand.Path)
+    $info = New-Object Diagnostics.ProcessStartInfo
+    $info.FileName = [IO.Path]::Combine($env:SystemRoot, 'System32\WindowsPowerShell\v1.0\powershell.exe')
+    $info.Arguments = '-NoLogo -NoProfile -NonInteractive -File "' + $fixedScript + '"'
+    $info.WorkingDirectory = $env:CARPUS_UPDATE_ROOT
+    $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.RedirectStandardInput = $true; $info.RedirectStandardOutput = $true
+    $info.EnvironmentVariables['CARPUS_UPDATE_STAGE'] = 'worker'
+    $worker = [Diagnostics.Process]::Start($info)
+    $token = $env:CARPUS_HANDOFF_TOKEN
+    $ready = $worker.StandardOutput.ReadLine()
+    if ($ready -cne ('CARPUS_READY ' + $token)) { throw '独立安装器没有就绪' }
+    [Console]::Out.WriteLine($ready); [Console]::Out.Flush()
+    $request = [Console]::In.ReadLine()
+    if ($request -cne ('CARPUS_COMMIT ' + $token)) { throw '应用未确认交接' }
+    $worker.StandardInput.WriteLine($request); $worker.StandardInput.Close()
+    $armed = $worker.StandardOutput.ReadLine()
+    if ($armed -cne ('CARPUS_ARMED ' + $token)) { throw '独立安装器未接管' }
+    [Console]::Out.WriteLine($armed); [Console]::Out.Flush()
+  } catch {
+    [Console]::Error.WriteLine([string]$_); exit 1
+  } finally {
+    if ($worker) { try { $worker.StandardInput.Close() } catch {}; $worker.Dispose() }
+  }
+  exit 0
+}
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $root = [IO.Path]::GetFullPath($env:CARPUS_UPDATE_ROOT)
@@ -53,10 +86,11 @@ try {
     if ($tokenId -notmatch '^[a-f0-9-]{36}$' -or -not $oldProcess) { throw '更新交接无效' }
     [Console]::Out.WriteLine('CARPUS_READY ' + $tokenId); [Console]::Out.Flush()
     if ([Console]::In.ReadLine() -cne ('CARPUS_COMMIT ' + $tokenId)) { throw '应用未确认安装' }
-    [Console]::Out.WriteLine('CARPUS_ARMED ' + $tokenId); [Console]::Out.Flush()
+    Log '独立安装器已确认，等待应用正常退出'; [Console]::Out.WriteLine('CARPUS_ARMED ' + $tokenId); [Console]::Out.Flush()
   }
   if ($oldProcess -and -not $oldProcess.WaitForExit(60000)) { throw '等待旧版退出超时' }
   $oldExited = $true
+  Log '原应用已退出，正在校验安装包'
   if ((Read-Version $current) -eq $newVersion) { Start-Carpus; exit 0 }
   if ((Read-Version $current) -ne $oldVersion) { throw '当前安装版本已变化' }
   # 同一文件句柄完成校验和解包，避免两步之间换包。

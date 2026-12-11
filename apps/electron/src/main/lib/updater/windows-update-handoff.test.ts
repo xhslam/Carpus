@@ -103,3 +103,36 @@ test.skipIf(process.platform !== 'win32')('Packaged launcher reaches ready and c
     expect(readFileSync(join(current,'sq.version'),'utf8')).toBe(metadata('1.0.0'))
   } finally { rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150}) }
 }, 40_000)
+
+test.skipIf(process.platform !== 'win32')('Confirmed installer survives the real Node parent exiting and replaces the expected disk payload', async () => {
+  const dir=mkdtempSync(join(process.env.RUNNER_TEMP ?? tmpdir(),'Carpus persistent worker '))
+  const root=join(dir,'app'),current=join(root,'current'),resources=join(current,'resources'),packages=join(root,'packages')
+  const name='com.carpus.app-1.0.1-win-v2-full.nupkg'
+  try {
+    mkdirSync(join(resources,'windows-update'),{recursive:true});mkdirSync(packages)
+    const node=spawnSync('node',['-p','process.execPath'],{encoding:'utf8',windowsHide:true})
+    if(node.status!==0)throw new Error('A real Windows Node executable is required for the libuv job-lifetime regression')
+    const old=join(current,'Carpus.exe')
+    writeFileSync(old,readFileSync(node.stdout.trim()));writeFileSync(join(current,'sq.version'),metadata('1.0.0'))
+    writeFileSync(join(resources,'windows-update','apply.ps1'),readFileSync(scriptPath))
+    writeFileSync(join(current,'old-only'),'saved previous version');writeFileSync(join(dir,'user.fixture'),'retained')
+    const zip=new JSZip()
+    zip.file('lib/app/Carpus.exe',readFileSync(join(process.env.SystemRoot!,'System32','where.exe')))
+    zip.file('lib/app/sq.version',metadata('1.0.1'));zip.file('lib/app/resources/app.asar','next-payload')
+    const bytes=await zip.generateAsync({type:'nodebuffer'});writeFileSync(join(packages,name),bytes)
+    const build=await Bun.build({entrypoints:[fileURLToPath(new URL('./windows-update-handoff.ts',import.meta.url))],target:'node',format:'cjs',outdir:dir,naming:'actual-handoff.cjs'})
+    if(!build.success)throw new Error(build.logs.map(String).join('; '))
+    const main=join(dir,'parent.cjs')
+    writeFileSync(main,`const {prepareWindowsUpdateHandoff}=require(${JSON.stringify(join(dir,'actual-handoff.cjs'))});(async()=>{const h=await prepareWindowsUpdateHandoff(process.execPath,${JSON.stringify(resources)},'1.0.0',${JSON.stringify({Version:'1.0.1',SHA256:createHash('sha256').update(bytes).digest('hex'),FileName:name,Size:bytes.length})});await h.commit();process.exit(0)})().catch(e=>{console.error(e);process.exit(3)});`)
+    const p=spawnSync(old,[main],{cwd:current,windowsHide:true,timeout:24_000,encoding:'utf8'})
+    if(p.status!==0)throw new Error(String(p.error??'')+' '+p.stderr)
+    const deadline=Date.now()+17_000
+    while(!existsSync(join(root,'carpus-update.previous'))&&Date.now()<deadline)await new Promise(r=>setTimeout(r,100))
+    if(!existsSync(join(root,'carpus-update.previous')))throw new Error('Independent worker did not finish: '+(existsSync(join(root,'carpus-update.log'))?readFileSync(join(root,'carpus-update.log'),'utf8'):'no log'))
+    expect(readFileSync(join(current,'sq.version'),'utf8')).toBe(metadata('1.0.1'))
+    expect(readFileSync(join(resources,'app.asar'),'utf8')).toBe('next-payload')
+    const backup=readFileSync(join(root,'carpus-update.previous'),'utf8').trim()
+    expect(readFileSync(join(dir,backup,'old-only'),'utf8')).toBe('saved previous version')
+    expect(readFileSync(join(dir,'user.fixture'),'utf8')).toBe('retained')
+  }finally{rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150})}
+},50_000)

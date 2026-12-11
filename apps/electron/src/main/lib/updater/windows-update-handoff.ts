@@ -25,12 +25,12 @@ export async function prepareWindowsUpdateHandoff(executable: string, resources:
   const id = randomUUID()
   const child = spawn(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script], {
-      // Windows children survive a normal parent exit. DETACHED_PROCESS can deprive
-      // Windows PowerShell of its console host before anonymous-pipe negotiation.
+      // The relay needs its console pipes; its independently-created worker owns
+      // the lock and completes replacement after libuv disposes the relay job.
       cwd: root, detached: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       env: { ...process.env, CARPUS_UPDATE_ROOT: root, CARPUS_UPDATE_PID: String(process.pid),
         CARPUS_UPDATE_FROM: currentVersion, CARPUS_UPDATE_TO: asset.Version,
-        CARPUS_UPDATE_FILE: asset.FileName, CARPUS_UPDATE_SHA256: asset.SHA256, CARPUS_HANDOFF_TOKEN: id },
+        CARPUS_UPDATE_FILE: asset.FileName, CARPUS_UPDATE_SHA256: asset.SHA256, CARPUS_HANDOFF_TOKEN: id, CARPUS_UPDATE_STAGE: 'relay' },
     })
   let buffer = '', stderr = '', stdoutDiagnostic = '', phase: 'starting' | 'ready' | 'committing' | 'armed' | 'stopped' = 'starting'
   let timer: ReturnType<typeof setTimeout> | undefined
