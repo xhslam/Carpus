@@ -1,0 +1,28 @@
+name: Capture Carpus acceptance card in Electron
+on:
+  push:
+    branches: [verify/carpus-acceptance-screenshot]
+permissions:
+  contents: read
+jobs:
+  screenshot:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/renderer/components/agent/TurnAcceptanceCard.browser.test.ts
+        env:
+          ARTIFACTS_DIR: /tmp/carpus-screenshot
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carpus-turn-acceptance-screenshot
+          path: /tmp/carpus-screenshot/carpus-turn-acceptance.png
+          if-no-files-found: error

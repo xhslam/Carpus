@@ -50,11 +50,22 @@ beforeAll(async () => {
     }
   `, {
     timeoutMs: 20_000,
+    mainWindowSetup: 'window.showInactive();',
     mainProcessSetup: `require('electron').ipcMain.handle('acceptance-capture', async event => {
       if (!process.env.ARTIFACTS_DIR) return
       const fs = require('node:fs'), path = require('node:path')
       fs.mkdirSync(process.env.ARTIFACTS_DIR, {recursive: true})
-      const png = await BrowserWindow.fromWebContents(event.sender).webContents.capturePage()
+      const contents = BrowserWindow.fromWebContents(event.sender).webContents
+      const bounds = await contents.executeJavaScript(\`(async () => {
+        const card = document.querySelector('section[aria-label="本轮验收"]');
+        if (!card) throw new Error('Expected acceptance card before capturing');
+        card.scrollIntoView({block:'nearest'});
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        return card.getBoundingClientRect().toJSON();
+      })()\`)
+      if (bounds.width < 100 || bounds.height < 40 || bounds.bottom > 600) throw new Error('Screenshot card layout invalid');
+      await new Promise(r => setTimeout(r, 300))
+      const png = await contents.capturePage()
       fs.writeFileSync(path.join(process.env.ARTIFACTS_DIR, 'carpus-turn-acceptance.png'), png.toPNG())
     });`,
     preloadSource: `require('electron').contextBridge.exposeInMainWorld('captureAcceptance', () => require('electron').ipcRenderer.invoke('acceptance-capture'));`
@@ -65,11 +76,11 @@ afterAll(async () => { await renderer?.dispose() })
 test('验收卡仅在有工作记录的已结束轮显示，模型输出不能自行宣称通过', async () => {
   const snapshots = await renderer.run<{ shown: boolean; text: string }[]>(String.raw`
     const app = window.carpusAcceptance
-    const blocks = [{type:'tool_use', id:'check', name:'Bash', input:{command:'bun test'}}]
+    const blocks = [{type:'tool_use', id:'check', name:'Bash', input:{command:'bun test'}}, {type:'tool_use', id:'edit', name:'Edit', input:{file_path:'/project/src/example.ts'}}, {type:'tool_use', id:'external', name:'AgyStart', input:{prompt:'核对界面文案'}}]
     const snapshots = [
       await app.render({}),
       await app.render({blocks, streaming:true}),
-      await app.render({blocks, results:[app.response('check', 'PASS: 1 test')]}),
+      await app.render({blocks, results:[app.response('check', 'PASS: 1 test'),app.response('edit','edited'),app.response('external','{}',false,{task:{id:'preview-task',sessionId:'carpus-a',title:'核对界面文案',status:'completed'}})]}),
     ]
     await window.captureAcceptance()
     snapshots.push(await app.render({blocks, stoppedByUser:true}))
