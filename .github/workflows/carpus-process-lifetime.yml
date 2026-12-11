@@ -1,0 +1,49 @@
+name: Compare native child lifetime after ordinary Electron main quits
+on:
+  push:
+    branches: [verify/carpus-mini-job-relay-comparison]
+permissions: {contents: read}
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        stage: [baseline, relay]
+    env:
+      CARPUS_PROBE_STAGE: ${{ matrix.stage }}
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/acceptance/lifetime
+            apps/electron/src/main/lib/updater
+            apps/electron/resources/windows-update
+            .github/actions/setup-bun
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Fetch version-matched unmodified Electron; use no Carpus compilation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Join-Path $env:RUNNER_TEMP 'carpus-native-host-probe';New-Item -ItemType Directory $p | Out-Null
+          $url='https://github.com/electron/electron/releases/download/v43.2.0';$zip='electron-v43.2.0-win32-x64.zip'
+          Invoke-WebRequest "$url/$zip" -OutFile "$p/$zip"
+          if((Get-FileHash "$p/$zip" -Algorithm SHA256).Hash -ne 'eba5f5088af40ecb364fe258809c79a5234c6ece5a75c64722772eba01b02786'){throw 'Unverified Electron archive against pinned official release digest'}
+          7z x "$p/$zip" "-o$p/electron" -y | Out-Null; if($LASTEXITCODE -ne 0){throw 'Electron unzip'}
+          Copy-Item .github/acceptance/lifetime/* $p
+          if(!(Test-Path (Join-Path $p 'Probe.cs'))){throw "Missing source in ${p}: $(Get-ChildItem $p -Name)"}
+          Push-Location $p; & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /out:Probe.exe Probe.cs; Pop-Location
+          if($LASTEXITCODE -ne 0){throw 'GUI marker compile'}; $env:CARPUS_PROBE=$p;node "$p/compare.cjs"
+          if($LASTEXITCODE -ne 0){throw 'host comparison failed'}
+          Push-Location $p; & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe /out:Restarted.exe Restarted.cs; Pop-Location
+          if($LASTEXITCODE -ne 0){throw 'relaunch marker compile'}
+          $stage=$env:CARPUS_PROBE_STAGE
+          if($stage -eq 'relay'){$source='.github/acceptance/lifetime/relay-handoff.ts';$helper='.github/acceptance/lifetime/relay-actual.ps1'}else{$source='apps/electron/src/main/lib/updater/windows-update-handoff.ts';$helper='apps/electron/resources/windows-update/apply.ps1'}
+          bun build $source --target=node --format=cjs "--outfile=$p/real-handoff.cjs"
+          Copy-Item ".github/acceptance/lifetime/$stage-observed.ps1" (Join-Path $p 'observed.ps1')
+          if($LASTEXITCODE -ne 0){throw 'exact launcher compile'}; Copy-Item $helper (Join-Path $p 'actual.ps1')
+          & "$p/real-fixtures.ps1"
