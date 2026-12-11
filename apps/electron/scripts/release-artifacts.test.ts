@@ -19,7 +19,7 @@ async function makeTarget(root: string, target: ReleaseTarget): Promise<string> 
   const directory = join(root, target)
   mkdirSync(directory, { recursive: true })
   if (target === 'win-x64') {
-    const FileName = `${WINDOWS_PACK_ID}-${version}-full.nupkg`
+    const FileName = `${WINDOWS_PACK_ID}-${version}-win-v2-full.nupkg`
     const pkg = 'PKfull-package-fixture'
     writeTextFileAtomic(join(directory, artifactName(version, target, 'exe')), 'MZfixture')
     writeTextFileAtomic(join(directory, FileName), pkg)
@@ -72,7 +72,7 @@ describe('Given 各平台安装包与 electron-updater 清单', () => {
     const root = fixture()
     for (const target of releaseTargets) await makeTarget(root, target)
     const directory = join(root, 'win-x64')
-    const file = join(directory, `${WINDOWS_PACK_ID}-${version}-full.nupkg`)
+    const file = join(directory, `${WINDOWS_PACK_ID}-${version}-win-v2-full.nupkg`)
     writeTextFileAtomic(file, 'PKfull-package-tamper!')
     await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow('SHA-256')
     unlinkSync(file)
@@ -80,6 +80,23 @@ describe('Given 各平台安装包与 electron-updater 清单', () => {
     await makeTarget(root, 'win-x64')
     writeTextFileAtomic(join(directory, 'latest.yml'), 'legacy NSIS')
     await expect(assembleRelease(root, join(root, 'output'), version)).rejects.toThrow('未声明')
+  })
+  test('Windows bridge publishes v2 only; rejects old feeds and old or unrelated packages', async () => {
+    const directory = await makeTarget(fixture(), 'win-x64')
+    const v2 = join(directory, WINDOWS_FEED)
+    expect(WINDOWS_FEED).toBe('releases.win-v2.json')
+    const original = readFileSync(v2, 'utf8')
+    writeTextFileAtomic(join(directory, 'releases.win.json'), original)
+    await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow('旧版 Windows')
+    unlinkSync(v2)
+    await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow()
+    unlinkSync(join(directory, 'releases.win.json'))
+    for (const bad of ['-full', '-win-full', '-different-full']) {
+      writeTextFileAtomic(v2, original.replace('-win-v2-full', bad))
+      await expect(validateTarget(directory, 'win-x64', version)).rejects.toThrow('文件名')
+    }
+    writeTextFileAtomic(v2, original)
+    await validateTarget(directory, 'win-x64', version)
   })
   test('When 清单版本错误、文件为空、大小错误或越界路径 Then 拒绝', async () => {
     const root = fixture()

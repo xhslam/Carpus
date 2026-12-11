@@ -38,10 +38,23 @@ export function UpdateCard(): React.ReactElement | null {
   const [checking, setChecking] = React.useState(false)
   const [actionError, setActionError] = React.useState<string | null>(null)
   const [showReleaseNotes, setShowReleaseNotes] = React.useState(false)
+  const [preferences, setPreferences] = React.useState<import('../../../main/lib/updater/update-preferences').UpdatePreferences>()
+  const [stalled, setStalled] = React.useState(false)
+  React.useEffect(() => {
+    let disposed = false
+    if (available) void window.electronAPI.updater?.getPreferences?.()
+      .then(next => { if (!disposed) setPreferences(next) })
+      .catch(error => { if (!disposed) setActionError(String(error)) })
+    return () => { disposed = true }
+  }, [available])
+  React.useEffect(() => {
+    setStalled(false)
+    if (status.status !== 'checking' && status.status !== 'downloading') return
+    const timer = setTimeout(() => setStalled(true), status.status === 'checking' ? 30_000 : 120_000)
+    return () => clearTimeout(timer)
+  }, [status.status, status.progress?.transferred])
   const [release, setRelease] = React.useState<import('@carpus/shared').GitHubRelease | null>(null)
 
-  // updater 不可用时不渲染
-  if (!available) return null
 
   const handleCheck = async (): Promise<void> => {
     setChecking(true)
@@ -51,13 +64,22 @@ export function UpdateCard(): React.ReactElement | null {
     } catch (error: unknown) {
       setActionError(error instanceof Error ? error.message : '无法检查更新，请稍后重试')
     } finally {
-      // 状态由 atom 订阅自动更新，延迟重置 checking 避免按钮闪烁
-      setTimeout(() => setChecking(false), 1000)
+      setChecking(false)
     }
   }
 
+  const runUpdateAction = (action: 'download' | 'skip'): void => {
+    setActionError(null)
+    void window.electronAPI.updater?.[action]().catch((error: unknown) => setActionError(String(error)))
+  }
+  const savePreferences = (changes: Partial<Pick<NonNullable<typeof preferences>, 'frequency' | 'autoDownload'>>): void => {
+    void window.electronAPI.updater?.setPreferences(changes).then(setPreferences)
+      .catch((error: unknown) => setActionError(String(error)))
+  }
   const handleGoToDownload = (): void => {
-    const url = release?.html_url || GITHUB_RELEASES_URL
+    const version = status.version
+    const url = version && /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(version)
+      ? GITHUB_RELEASES_URL + '/tag/v' + version : GITHUB_RELEASES_URL
     window.electronAPI.openExternal(url)
   }
 
@@ -76,11 +98,12 @@ export function UpdateCard(): React.ReactElement | null {
   // 当检测到新版本时，获取完整的 release 信息
 
   React.useEffect(() => {
-    if (status.status === 'available' && status.version && !release) {
+    let disposed = false
+    if (available && status.version && (!release || release.tag_name !== 'v' + status.version)) {
       window.electronAPI
         .getReleaseByTag(`v${status.version}`)
         .then((r) => {
-          if (r) {
+          if (r && !disposed) {
             setRelease(r)
             setShowReleaseNotes(true)
           }
@@ -89,7 +112,10 @@ export function UpdateCard(): React.ReactElement | null {
           console.error('[更新] 获取 Release 信息失败:', err)
         })
     }
-  }, [status.status, status.version, release])
+    return () => { disposed = true }
+  }, [available, status.version, release])
+
+  if (!available) return null
 
   const isChecking = checking || status.status === 'checking' || status.status === 'downloading'
   const hasReleaseNotes = status.releaseNotes || release?.body
@@ -97,7 +123,7 @@ export function UpdateCard(): React.ReactElement | null {
   return (
     <SettingsCard>
       <SettingsRow label="软件更新">
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center justify-end gap-3">
           {/* 状态文字 */}
           <StatusText status={status.status} version={status.version} error={status.error} />
 
@@ -127,17 +153,14 @@ export function UpdateCard(): React.ReactElement | null {
                 className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
               >
                 <RotateCw className="h-3.5 w-3.5" />
-                空闲时更新
+                重启更新
               </button>
             )
           ) : status.status === 'available' ? (
-            <button
-              onClick={handleGoToDownload}
-              className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 transition-colors"
-            >
-              <ExternalLink className="h-3.5 w-3.5" />
-              前往下载
-            </button>
+            <>
+              <button type="button" className="rounded-md px-2 py-1.5 text-xs hover:bg-muted" onClick={() => runUpdateAction('skip')}>跳过此版本</button>
+              <button type="button" className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground hover:bg-primary/90" onClick={() => runUpdateAction('download')}>下载更新</button>
+            </>
           ) : (
             <button
               onClick={handleCheck}
@@ -155,12 +178,36 @@ export function UpdateCard(): React.ReactElement | null {
         </div>
       </SettingsRow>
 
+      {status.status === 'error' && <p className="px-4 pb-3 text-xs text-muted-foreground">仍无法更新时，可 <button type="button" className="underline" onClick={handleGoToDownload}>打开官方安装包页面</button>。不会自动跳转。</p>}
+      {status.status === 'downloading' && (
+        <div className="px-4 pb-3"><progress className="w-full accent-primary" aria-label="下载进度" max={100}
+          value={status.progress?.total ? Math.min(100, Math.max(0, status.progress.percent)) : undefined} /></div>
+      )}
+      {status.installScheduled && <p role="status" className="px-4 pb-3 text-xs text-muted-foreground">等待运行中的任务结束后重启。</p>}
+      {stalled && <p role="status" className="px-4 pb-3 text-xs text-muted-foreground">
+        更新等待时间较长。可以继续等待，或 <button type="button" className="underline" onClick={handleGoToDownload}>在 GitHub 下载</button>。
+      </p>}
+      {preferences && <div className="border-t">
+        <SettingsRow label="检查频率">
+          <select aria-label="检查频率" className="rounded-md bg-background px-2 py-1 text-xs"
+            value={preferences.frequency} onChange={e => savePreferences({ frequency: e.currentTarget.value as typeof preferences.frequency })}>
+            <option value="startup">启动时</option>
+            <option value="daily">每天</option>
+            <option value="weekly">每周</option>
+            <option value="manual">手动</option>
+          </select>
+        </SettingsRow>
+        <SettingsRow label="自动下载更新">
+          <input type="checkbox" aria-label="自动下载更新" checked={preferences.autoDownload}
+            onChange={e => savePreferences({ autoDownload: e.currentTarget.checked })} />
+        </SettingsRow>
+      </div>}
       {(status.manualInstallReason || actionError || status.error) && (
         <p role={actionError || status.error ? 'alert' : 'status'} className="px-4 pb-3 text-xs text-muted-foreground">{actionError || status.error || status.manualInstallReason}</p>
       )}
 
       {/* Release Notes（新版本可用时显示） */}
-      {status.status === 'available' && hasReleaseNotes && (
+      {status.version && hasReleaseNotes && (
         <div className="px-4 pb-4 border-t">
           <button data-disclosure-trigger="" aria-expanded={showReleaseNotes}
             onClick={() => setShowReleaseNotes(!showReleaseNotes)}
@@ -170,7 +217,7 @@ export function UpdateCard(): React.ReactElement | null {
             <DisclosureChevron expanded={showReleaseNotes} size={16} className="h-4 w-4 text-muted-foreground" />
           </button>
 
-          {showReleaseNotes && release && (
+          {showReleaseNotes && release && release.tag_name === 'v' + status.version && (
             <div className="mt-2">
               <ReleaseNotesViewer
                 release={release}

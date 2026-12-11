@@ -8,7 +8,7 @@ function fixture() {
   const statuses: UpdateStatus[] = []
   const installs: { update: UpdateInfo | VelopackAsset; silent: boolean; restart: boolean }[] = []
   const asset = (Version: string): VelopackAsset => ({
-    PackageId: 'com.carpus.app', Version, FileName: `com.carpus.app-${Version}-full.nupkg`, Size: 100,
+    PackageId: 'com.carpus.app', Version, FileName: `com.carpus.app-${Version}-win-v2-full.nupkg`, Size: 100,
     Type: 'Full', SHA1: '0'.repeat(40), SHA256: '0'.repeat(64), NotesMarkdown: '', NotesHtml: '',
   })
   const manager = {
@@ -36,7 +36,7 @@ function fixture() {
 }
 
 describe('Given Windows 使用 Velopack 更新', () => {
-  test('When 正式 feed 下载完成 Then 不点击按钮，等 Agent 空闲后只安装一次', async () => {
+  test('When 正式 feed 下载完成 Then 用户确认前不安装，确认后等 Agent 空闲只安装一次', async () => {
     const f = fixture()
     let active = true
     let tick: () => void = () => {}
@@ -48,11 +48,13 @@ describe('Given Windows 使用 Velopack 更新', () => {
     })
     const updater = createWindowsUpdater(f.manager, '1.0.0', status => {
       const next = resolveAutomaticInstallStatus(status, {})
-      if (next.status === 'downloaded' && next.installScheduled) scheduler.request()
+      if (next.status === 'downloaded') expect(next.installScheduled).toBe(false)
     }, { apply: async asset => { applied.push(asset) } })
     try {
       await updater.check()
       expect(f.manager.downloadCount).toBe(1)
+      expect(applied).toEqual([])
+      scheduler.request()
       tick()
       expect(applied).toHaveLength(0)
       active = false
@@ -60,6 +62,22 @@ describe('Given Windows 使用 Velopack 更新', () => {
       tick()
       expect(applied).toEqual([f.asset('1.1.0')])
     } finally { scheduler.dispose() }
+  })
+
+  test('When 手动模式 Then 无下载无安装，显式下载只执行一次且不重启', async () => {
+    const f = fixture()
+    const statuses: UpdateStatus[] = []
+    const updater = createWindowsUpdater(f.manager, '1.0.0', status => statuses.push(status), {
+      shouldDownload: () => false,
+      apply: async () => { throw new Error('不应自动安装') },
+    })
+    await Promise.all([updater.check(), updater.check()])
+    expect(statuses.at(-1)).toMatchObject({ status: 'available', version: '1.1.0' })
+    expect(f.manager.downloadCount).toBe(0)
+    expect(() => updater.apply()).toThrow()
+    await Promise.all([updater.download(), updater.download()])
+    expect(f.manager.downloadCount).toBe(1)
+    expect(statuses.at(-1)).toMatchObject({ status: 'downloaded', version: '1.1.0' })
   })
 
   test('When 并发检查同一个版本 Then 仅下载一次，准备好后才交给更新进程', async () => {
@@ -90,6 +108,15 @@ describe('Given Windows 使用 Velopack 更新', () => {
     f.manager.downloadFailure = false
     await f.updater.check()
     expect(f.status()).toMatchObject({ status: 'downloaded', version: '1.1.0' })
+  })
+  test('Legacy and unrelated channel filenames are not offered even when the version is higher', async () => {
+    for (const tail of ['-full.nupkg', '-win-full.nupkg', '-beta-full.nupkg']) {
+      const f = fixture(), pkg = f.asset('1.1.0')
+      f.manager.remote = { ...pkg, FileName: 'com.carpus.app-1.1.0' + tail }
+      await f.updater.check()
+      expect(f.status()).toMatchObject({status: 'error'})
+      expect(f.manager.downloadCount).toBe(0)
+    }
   })
   test('When feed 返回其它应用的包 Then 拒绝下载', async () => {
     const f = fixture()

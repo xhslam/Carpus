@@ -9,7 +9,7 @@ beforeAll(async () => {
     import{UpdateCard}from'@/components/settings/AboutSettings';import{VersionHistory}from'@/components/settings/VersionHistory';
     import{updateStatusAtom,updaterAvailableAtom}from'@/atoms/updater';import'@/styles/globals.css';
     const store=createStore(),root=createRoot(document.getElementById('root')),calls=[];
-    window.electronAPI={updater:{installWhenIdle:async()=>{calls.push('install');store.set(updateStatusAtom,s=>({...s,installScheduled:true}));return true},cancelIdleInstall:async()=>{calls.push('cancel');store.set(updateStatusAtom,s=>({...s,installScheduled:false}))},revealDownloadedUpdate:async()=>{calls.push('reveal');return true}},listReleases:async()=>{throw new Error(\"Error invoking remote method 'github-release:list': Error: GitHub API 请求过于频繁，请稍后再试\")}};
+    window.electronAPI={getReleaseByTag:async()=>null,updater:{getPreferences:async()=>({frequency:'startup',autoDownload:false,lastCheck:0}),download:async()=>{calls.push('download');store.set(updateStatusAtom,{status:'downloading',version:'0.19.345',progress:{percent:42,total:100,transferred:42,bytesPerSecond:10}})},skip:async()=>{calls.push('skip');store.set(updateStatusAtom,{status:'idle'});return true},installWhenIdle:async()=>{calls.push('install');store.set(updateStatusAtom,s=>({...s,installScheduled:true}));return true},cancelIdleInstall:async()=>{calls.push('cancel');store.set(updateStatusAtom,s=>({...s,installScheduled:false}))},revealDownloadedUpdate:async()=>{calls.push('reveal');return true}},listReleases:async()=>{throw new Error(\"Error invoking remote method 'github-release:list': Error: GitHub API 请求过于频繁，请稍后再试\")}};
     window.updateTest={calls,store,statusAtom:updateStatusAtom,
       mount(reason,history=false){store.set(updateStatusAtom,{status:'downloaded',version:'0.19.260',manualInstallReason:reason});root.render(React.createElement(Provider,{store},React.createElement(history?VersionHistory:UpdateCard)))},
       async until(fn){for(let i=0;i<100;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw new Error(document.body.innerText)}
@@ -23,7 +23,7 @@ describe('Given 已下载更新的真实设置界面', () => {
     const result = await renderer.run<{ manual: boolean; noIdle: boolean; calls: string[] }>(`
       const t=window.updateTest;t.mount('当前为临时签名版本，请使用安装包替换应用。');
       await t.until(()=>document.body.innerText.includes('显示安装包'));
-      const manual=document.body.innerText.includes('临时签名'),noIdle=!document.body.innerText.includes('空闲时更新');
+      const manual=document.body.innerText.includes('临时签名'),noIdle=!document.body.innerText.includes('重启更新');
       [...document.querySelectorAll('button')].find(b=>b.textContent.includes('显示安装包')).click();await t.until(()=>t.calls.length);
       return{manual,noIdle,calls:t.calls};
     `)
@@ -31,12 +31,25 @@ describe('Given 已下载更新的真实设置界面', () => {
   }, 30_000)
   test('When 签名支持原生更新 Then 保留空闲安排与取消流程', async () => {
     const result = await renderer.run<string[]>(`
-      const t=window.updateTest;t.mount();await t.until(()=>document.body.innerText.includes('空闲时更新'));
-      [...document.querySelectorAll('button')].find(b=>b.textContent.includes('空闲时更新')).click();
+      const t=window.updateTest;t.calls.length=0;t.mount();await t.until(()=>document.body.innerText.includes('重启更新'));
+      [...document.querySelectorAll('button')].find(b=>b.textContent.includes('重启更新')).click();
       await t.until(()=>document.body.innerText.includes('取消安排'));
       [...document.querySelectorAll('button')].find(b=>b.textContent.includes('取消安排')).click();await t.until(()=>t.calls.length===2);return t.calls;
     `)
     expect(result).toEqual(['install', 'cancel'])
+  }, 30_000)
+  test('When 有新版本 Then 点击跳过或下载；下载进度可访问，下载本身不重启', async () => {
+    const result = await renderer.run<{ calls: string[]; progress: number; explicit: boolean }>(`
+      const t=window.updateTest;t.calls.length=0;t.mount();
+      const show=()=>t.store.set(t.statusAtom,{status:'available',version:'0.19.345'});
+      const button=text=>[...document.querySelectorAll('button')].find(b=>b.textContent.includes(text));
+      show();await t.until(()=>button('跳过此版本'));button('跳过此版本').click();
+      await t.until(()=>!button('下载更新'));
+      show();await t.until(()=>button('下载更新'));button('下载更新').click();
+      await t.until(()=>document.querySelector('progress'));
+      return {calls:[...t.calls],progress:document.querySelector('progress').value,explicit:!button('重启更新')};
+    `)
+    expect(result).toEqual({ calls: ['skip', 'download'], progress: 42, explicit: true })
   }, 30_000)
   test('When 缓存包丢失或显示失败 Then 保留已下载状态并展示可恢复的错误', async () => {
     const result = await renderer.run<string>(`

@@ -9,6 +9,10 @@ import { UPDATER_IPC_CHANNELS } from './updater-types'
 import type { UpdateStatus } from './updater-types'
 import {
   cancelIdleInstall,
+  requestUpdateDownload,
+  getUpdatePreferences,
+  changeUpdatePreferences,
+  skipAvailableUpdate,
   checkForUpdates,
   getUpdateStatus,
   installWhenIdle,
@@ -18,6 +22,19 @@ import {
 /** 注册更新 IPC 处理器 */
 export function registerUpdaterIpc(): void {
   console.log('[更新 IPC] 正在注册更新 IPC 处理器...')
+
+  const register = (channel: string, action: (value: unknown) => unknown): void => {
+    ipcMain.handle(channel, (event, value: unknown) => {
+      if (!BrowserWindow.fromWebContents(event.sender) || event.senderFrame !== event.sender.mainFrame) {
+        throw new Error('仅应用主页面可以操作软件更新')
+      }
+      return action(value)
+    })
+  }
+  register(UPDATER_IPC_CHANNELS.DOWNLOAD, requestUpdateDownload)
+  register(UPDATER_IPC_CHANNELS.SKIP, skipAvailableUpdate)
+  register(UPDATER_IPC_CHANNELS.GET_PREFERENCES, getUpdatePreferences)
+  register(UPDATER_IPC_CHANNELS.SET_PREFERENCES, changeUpdatePreferences)
 
   ipcMain.handle(
     UPDATER_IPC_CHANNELS.CHECK_FOR_UPDATES,

@@ -33,6 +33,10 @@ interface UpdateStatus {
 /** 更新 API */
 interface UpdaterAPI {
   checkForUpdates: () => Promise<void>
+    download: () => Promise<void>
+    skip: () => Promise<boolean>
+    getPreferences: () => Promise<import('../main/lib/updater/update-preferences').UpdatePreferences>
+    setPreferences: (changes: Partial<Pick<import('../main/lib/updater/update-preferences').UpdatePreferences, 'frequency' | 'autoDownload'>>) => Promise<import('../main/lib/updater/update-preferences').UpdatePreferences>
   getStatus: () => Promise<UpdateStatus>
   onStatusChanged: (callback: (status: UpdateStatus) => void) => () => void
   /** 在所有运行中的 Agent 结束后重启并安装更新 */
