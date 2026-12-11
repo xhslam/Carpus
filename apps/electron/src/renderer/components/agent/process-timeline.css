@@ -51,7 +51,7 @@
 .process-timeline-log[data-expanded='true'] { animation: process-status-fade 200ms ease both; }
 .process-timeline-step { position: relative; min-width: 0; min-height: 32px; padding-left: 24px; }
 .process-timeline-node {
-  position: absolute; top: 14px; left: 2px; width: 4px; height: 4px;
+  position: absolute; top: 14px; left: 4px; width: 4px; height: 4px;
   border: 0 solid transparent; border-radius: 50%; color: var(--process-secondary); background-color: currentColor;
   transition: color 200ms ease, background-color 200ms ease, border-color 200ms ease;
 }
@@ -60,7 +60,44 @@
 .process-timeline-node[data-status='pending'],
 .process-timeline-node[data-status='approval-submitting'],
 .process-timeline-node[data-status='running'] { color: hsl(var(--warning)); border: 1px solid currentColor; background-color: transparent; }
-.process-timeline-connector { position: absolute; top: 22px; bottom: -10px; left: 3.5px; width: 1px; background-color: var(--process-line); pointer-events: none; }
+/* The 10px marker has a fixed centre on the connector; fades never reflow the text. */
+.process-timeline-node[data-command] {
+  top: 11px; left: 1px; width: 10px; height: 10px;
+  border: 0; background: transparent;
+  transition: color 280ms ease;
+}
+.process-timeline-node[data-command][data-status='success'] { color: hsl(151 52% 34%); }
+.dark .process-timeline-node[data-command][data-status='success'] { color: hsl(150 45% 60%); }
+.process-timeline-node[data-command][data-status='running'] { color: hsl(14 70% 51%); }
+.dark .process-timeline-node[data-command][data-status='running'] { color: hsl(15 82% 66%); }
+.process-timeline-node[data-command]::before,
+.process-timeline-node[data-command]::after {
+  position: absolute; content: ''; border-radius: 50%; pointer-events: none;
+  transition: opacity 280ms ease;
+}
+.process-timeline-node[data-command]::before {
+  inset: 0; opacity: 0;
+  border: 1.5px solid color-mix(in srgb, currentColor 24%, transparent);
+  border-top-color: currentColor;
+  border-right-color: color-mix(in srgb, currentColor 67%, transparent);
+}
+.process-timeline-node[data-command]::after {
+  inset: 2px; background: currentColor; opacity: 1;
+}
+.process-timeline-node[data-command][data-status='running']::before {
+  opacity: 1; animation: process-command-spin 850ms linear infinite;
+}
+.process-timeline-node[data-command][data-status='running']::after { opacity: 0; }
+.process-timeline-node[data-command][data-status='pending']::after,
+.process-timeline-node[data-command][data-status='approval-submitting']::after {
+  background: transparent; border: 1px solid currentColor;
+}
+@keyframes process-command-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) {
+  .process-timeline-node[data-command]::before,
+  .process-timeline-node[data-command]::after { animation: none !important; transition: none !important; }
+}
+.process-timeline-connector { position: absolute; top: 22px; bottom: -10px; left: 5.5px; width: 1px; background-color: var(--process-line); pointer-events: none; }
 .process-timeline-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0; border: none; background: none; color: var(--process-main); font-size: 13px; line-height: 32px; text-align: left; }
 .process-timeline-row:focus-visible,
 .process-timeline-toggle:focus-visible { outline: 1px solid var(--process-secondary); outline-offset: 2px; }
