@@ -1,0 +1,35 @@
+name: Verify VMark-style Carpus updater
+on:
+  push:
+    branches: [verify/carpus-vmark-updater]
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b738e6779fae285955cf54cf7835bf425e52ec7d
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - name: Unit and release regressions
+        run: bun test apps/electron/src/main/lib/updater/*.test.ts apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts
+      - run: sudo apt-get update && sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core fonts-noto-cjk
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Exercise settings in an actual Electron renderer
+        run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/renderer/components/settings/UpdateCard.browser.test.ts
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: b738e6779fae285955cf54cf7835bf425e52ec7d
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: Run native Windows handoff and updater tests
+        shell: bash
+        run: bun test apps/electron/src/main/lib/updater/windows-update-handoff.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-preferences.test.ts
