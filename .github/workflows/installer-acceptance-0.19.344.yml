@@ -1,0 +1,213 @@
+# One-shot installation build; release and tags are not modified.
+name: Carpus v0.19.344 installer acceptance
+
+on:
+  push:
+    branches: [build-trigger/carpus-0.19.344-visible]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-22.04
+    outputs:
+      release_tag: ${{ steps.version.outputs.release_tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73d2168b2d2cb007c697793236814000900d5770
+          persist-credentials: false
+      - name: Verify exact merged source and accepted tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = '73d2168b2d2cb007c697793236814000900d5770'
+          test "$(git rev-parse 'HEAD^{tree}')" = 'dc8441e921de0bbaa8610c6e5fc7a36baf8e0aee'
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile
+      - name: 校验标签、版本和仓库
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          bun -e 'import { appendFileSync } from "node:fs"; import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; const tag = process.env.RELEASE_TAG || `v${pkg.version}`; releaseVersion(tag, pkg.version); if (process.env.GITHUB_REPOSITORY !== "xhslam/Carpus") throw new Error("发布仓库不匹配"); appendFileSync(process.env.GITHUB_OUTPUT!, `release_tag=${tag}\n`)'
+      - name: 发布门禁回归
+        run: bun test apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts apps/electron/scripts/sign-mac-app.test.ts apps/electron/scripts/install-electron.test.ts apps/electron/scripts/fetch-with-retry.test.ts apps/electron/scripts/prepare-officecli.test.ts apps/electron/scripts/genui-vite-plugin.test.ts apps/electron/src/main/lib/github-release-client.test.ts apps/electron/src/main/lib/updater/mac-update-policy.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-install-coordinator.test.ts
+      - run: bun run typecheck
+      - name: 验证打包后的终端工作台 IPC
+        run: bun test apps/electron/src/main/lib/terminal-workbench/terminal-workbench-ipc.test.ts
+      - name: 校验发布脚本类型
+        run: bunx --no-install tsc --noEmit --target ESNext --module Preserve --moduleResolution bundler --types bun --skipLibCheck apps/electron/scripts/release-artifacts.ts apps/electron/scripts/publish-release.ts apps/electron/scripts/pack-windows.ts apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts
+
+      - name: Set up Electron desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core fonts-noto-cjk
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Verify both changes together through the real Electron conversation renderer
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=apps/electron/src/renderer/components/agent
+          CARPUS_TRACE_VISIBLE=1 xvfb-run -a dbus-run-session -- bun test "$d/ProcessBlockGroup.browser.test.ts"
+          xvfb-run -a dbus-run-session -- bun test "$d/TurnAcceptanceCard.browser.test.ts" "$d/turn-acceptance.test.ts" "$d/TurnFileChangesSummary.browser.test.ts" "$d/AgyActivityPanel.browser.test.ts" apps/electron/src/main/lib/turn-file-changes.test.ts
+
+  build:
+    needs: check
+    name: build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: mac-arm64
+            os: macos-latest
+            platform: mac
+            arch: arm64
+          - target: mac-x64
+            os: macos-15-intel
+            platform: mac
+            arch: x64
+          - target: win-x64
+            os: windows-latest
+            platform: win
+            arch: x64
+          - target: linux-x64
+            os: ubuntu-22.04
+            platform: linux
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # 复用项目自定义签名器，明确采用临时签名，不查询正式证书。
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 73d2168b2d2cb007c697793236814000900d5770
+          persist-credentials: false
+      - name: Verify exact merged source and accepted tree
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = '73d2168b2d2cb007c697793236814000900d5770'
+          test "$(git rev-parse 'HEAD^{tree}')" = 'dc8441e921de0bbaa8610c6e5fc7a36baf8e0aee'
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 安装 Linux 构建依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential python3
+      - name: 缓存下载与 Rust 构建
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-${{ matrix.target }}-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - name: 准备 Electron（有限重试）
+        run: bun run apps/electron/scripts/install-electron.ts
+      - name: 从上游准备固定设计资源
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: 从已校验的 Carpus 发行包恢复同一设计快照
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: 构建 Electron 应用
+        run: bun run electron:build
+      - name: 准备运行时依赖
+        working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - name: 打包（禁止各平台直接发布）
+        if: runner.os != 'Windows'
+        working-directory: apps/electron
+        run: bunx --no-install electron-builder --${{ matrix.platform }} --${{ matrix.arch }} --publish never
+      - uses: actions/setup-dotnet@v4
+        if: runner.os == 'Windows'
+        with:
+          dotnet-version: '10.0.x'
+      - name: 打包 Windows Velopack 安装器及更新包
+        if: runner.os == 'Windows'
+        working-directory: apps/electron
+        run: bun run pack:win
+      - name: 校验安装包与更新清单
+        run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out '${{ matrix.target }}' "$RELEASE_TAG"
+      - name: 校验 macOS 临时签名和压缩包
+        if: runner.os == 'macOS'
+        run: |
+          codesign --verify --deep --strict 'apps/electron/out/mac${{ matrix.arch == 'arm64' && '-arm64' || '' }}/Carpus.app'
+          unzip -t apps/electron/out/*.zip > /dev/null
+          hdiutil verify apps/electron/out/*.dmg
+      - name: 验证 Windows 自动替换程序
+        if: runner.os == 'Windows'
+        run: bun test apps/electron/src/main/lib/updater/windows-update-handoff.test.ts
+      - name: 校验 Windows 全量更新包归档
+        if: runner.os == 'Windows'
+        run: 7z t apps/electron/out/*.nupkg
+      - name: Install Windows candidate into a clean runner directory
+        if: runner.os == 'Windows'
+        shell: pwsh
+        timeout-minutes: 4
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = @(Get-ChildItem apps/electron/out -Filter 'Carpus-*-win-x64.exe' -File)
+          if ($setup.Count -ne 1) { throw "Expected exactly one Windows setup executable." }
+          $target = Join-Path $env:RUNNER_TEMP 'carpus-installed'
+          $log = Join-Path $env:RUNNER_TEMP 'carpus-setup.log'
+          if (Test-Path $target) { throw "Install target must be fresh." }
+          $p = Start-Process -FilePath $setup[0].FullName -ArgumentList ('--silent --installto "{0}" --log "{1}"' -f $target,$log) -PassThru -Wait
+          if ($p.ExitCode -ne 0) {
+            if (Test-Path $log) { Get-Content $log -Tail 30 }
+            throw "Windows setup failed: $($p.ExitCode)"
+          }
+          $installed = Join-Path $target 'current/Carpus.exe'
+          foreach ($name in @('Carpus.exe','Update.exe','current/Carpus.exe','current/resources/app.asar')) {
+            if (!(Test-Path (Join-Path $target $name) -PathType Leaf)) { throw "Installation is missing $name" }
+          }
+          $packaged = Get-FileHash apps/electron/out/win-unpacked/Carpus.exe -Algorithm SHA256
+          if ((Get-FileHash $installed -Algorithm SHA256).Hash -ne $packaged.Hash) { throw "Installed executable does not match the packaged build." }
+          Write-Output 'Windows setup installed a byte-identical Carpus executable in a clean directory.'
+      - name: 保存已校验产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          if-no-files-found: error
+          retention-days: 30
+          path: |
+            apps/electron/out/*.dmg
+            apps/electron/out/*.zip
+            apps/electron/out/*.exe
+            apps/electron/out/*.nupkg
+            apps/electron/out/releases.win.json
+            apps/electron/out/*.AppImage
+            apps/electron/out/*.deb
+            apps/electron/out/*.blockmap
+            apps/electron/out/latest*.yml
+
