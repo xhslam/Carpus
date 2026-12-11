@@ -1,0 +1,26 @@
+name: Compare native child lifetime after ordinary Electron main quits
+on:
+  push:
+    branches: [verify/carpus-native-lifetime-host]
+permissions: {contents: read}
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false, sparse-checkout: .github/acceptance/lifetime}
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Fetch version-matched unmodified Electron; use no Carpus compilation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Join-Path $env:RUNNER_TEMP 'carpus-native-host-probe';New-Item -ItemType Directory $p | Out-Null
+          $url='https://github.com/electron/electron/releases/download/v43.2.0';$zip='electron-v43.2.0-win32-x64.zip'
+          Invoke-WebRequest "$url/$zip" -OutFile "$p/$zip";$line=((Invoke-WebRequest "$url/SHASUMS256.txt").Content -split [char]10 | Where-Object { $_ -match "( |\*)electron-v43\.2\.0-win32-x64\.zip\s*$" } | Select-Object -First 1)
+          if(-not $line -or ($line.Trim() -split '\s+')[0] -ne (Get-FileHash "$p/$zip" -Algorithm SHA256).Hash){throw 'Unverified Electron download'}
+          7z x "$p/$zip" "-o$p/electron" -y | Out-Null; if($LASTEXITCODE -ne 0){throw 'Electron unzip'}
+          Copy-Item .github/acceptance/lifetime/* $p
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$p/Probe.exe" "$p/Probe.cs"
+          if($LASTEXITCODE -ne 0){throw 'GUI marker compile'}; $env:CARPUS_PROBE=$p;node "$p/compare.cjs"
