@@ -1,0 +1,20 @@
+name: Observe isolated, normally released Windows handoff without altering updater
+on:
+  push:
+    branches: [verify/carpus-public-native-handoff-diagnostics]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: node --experimental-strip-types .github/acceptance/carpus-public-windows-upgrade.ts public
