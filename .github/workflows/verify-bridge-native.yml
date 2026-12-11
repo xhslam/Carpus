@@ -1,0 +1,18 @@
+name: Carpus native handshake protocol
+on:
+  push:
+    branches: [verify/carpus-independent-worker-345]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: c3da39e6057cfb8b0c51cf5d5f4df4083e101891
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun test apps/electron/src/main/lib/updater/windows-update-handoff.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-preferences.test.ts
