@@ -1,0 +1,94 @@
+name: Verify Carpus installed Windows upgrade
+on:
+  push:
+    branches: [verify/carpus-release-feed-diagnostics-345]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [feed]
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 36b7911284b7416f7d247b936754354d805b43e1
+          persist-credentials: false
+      - name: Checkout test driver without changing product
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .runner
+          sparse-checkout: .github/acceptance
+          persist-credentials: false
+      - name: Pin actual candidate source
+        run: |
+          test "$(git rev-parse HEAD)" = '36b7911284b7416f7d247b936754354d805b43e1'
+          test "$(git rev-parse 'HEAD^{tree}')" = '520dc20660112e3f77c08d839233ac4454101816'
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-win-x64-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Stamp only the private client version below the existing public release for the real feed lane
+        if: matrix.mode == 'feed'
+        run: |
+          node -e "const fs=require('node:fs');const f='apps/electron/package.json';const s=fs.readFileSync(f,'utf8');if(JSON.parse(s).version!=='0.19.345')throw Error('version');fs.writeFileSync(f,s.replace('0.19.345','0.19.343'))"
+          test "$(git diff --name-only)" = 'apps/electron/package.json'
+      - name: Verify exact release source is unmodified for upgrade target
+        if: matrix.mode == 'staged'
+        run: git diff --exit-code --
+      - name: Prepare fixed design snapshot
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the same validated snapshot if upstream is unavailable
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - run: bun run electron:build
+      - working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pack the staged successor locally, never publish
+        working-directory: apps/electron
+        run: bun run pack:win
+      - name: Validate staged installer, manifest, and payload hashes
+        run: |
+          tag="$(node -p "'v'+require('./apps/electron/package.json').version")"
+          bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 "$tag"
+      - name: Exercise candidate controls against unmodified production release and record native handoff results
+        timeout-minutes: 15
+        run: node --experimental-strip-types .runner/.github/acceptance/carpus-windows-upgrade.ts ${{ matrix.mode }}
