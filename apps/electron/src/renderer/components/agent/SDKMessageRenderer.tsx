@@ -20,6 +20,7 @@ import { ImageLightbox, type LightboxImage } from '@/components/ui/image-lightbo
 import { ContentBlock } from './ContentBlock'
 import { TurnFileChangesSummary, buildTurnFileNameMap } from './TurnFileChangesSummary'
 import { TurnSkillUsageSummary } from './TurnSkillUsageSummary'
+import { TurnAcceptanceCard } from './TurnAcceptanceCard'
 import { ReferencedConversationsMessageCard } from './ReferencedConversationsMessageCard'
 import type { AgentContextRef } from '@carpus/shared'
 import { ProcessBlockGroup, buildAssistantTurnRenderItems, usePendingProcessToolIds } from './ProcessBlockGroup'
@@ -645,6 +646,7 @@ export function AssistantTurnRenderer({ turn, allMessages, basePath, onFork, onR
           <>
             <TurnSkillUsageSummary inputMessage={turn.inputMessage} turnMessages={turn.turnMessages} />
             <TurnFileChangesSummary turnMessages={turn.turnMessages} basePath={basePath} />
+            <TurnAcceptanceCard turnMessages={turn.turnMessages} stoppedByUser={stoppedByUser} />
           </>
         )}
       </MessageContent>
