@@ -1,0 +1,27 @@
+name: Verify exact .345 manual bridge installer over public .344
+on:
+  push:
+    branches: [verify/carpus-manual-bridge-345-ready]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-x64
+          run-id: 48809248198
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apps/electron/out
+      - run: node --experimental-strip-types .github/acceptance/carpus-manual-bridge.ts staged
