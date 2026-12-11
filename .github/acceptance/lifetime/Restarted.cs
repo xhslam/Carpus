@@ -1,0 +1,1 @@
+using System;using System.IO;public class Restarted{public static void Main(){File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("FIXTURE_ROOT"),"real-restarted"),"new process");}}

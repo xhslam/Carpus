@@ -1,0 +1,39 @@
+name: Compare native child lifetime after ordinary Electron main quits
+on:
+  push:
+    branches: [verify/carpus-real-packaged-host-mini]
+permissions: {contents: read}
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/acceptance/lifetime
+            apps/electron/src/main/lib/updater
+            apps/electron/resources/windows-update
+            .github/actions/setup-bun
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with: {node-version: 22}
+      - name: Fetch version-matched unmodified Electron; use no Carpus compilation
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $p=Join-Path $env:RUNNER_TEMP 'carpus-native-host-probe';New-Item -ItemType Directory $p | Out-Null
+          $url='https://github.com/electron/electron/releases/download/v43.2.0';$zip='electron-v43.2.0-win32-x64.zip'
+          Invoke-WebRequest "$url/$zip" -OutFile "$p/$zip"
+          if((Get-FileHash "$p/$zip" -Algorithm SHA256).Hash -ne 'eba5f5088af40ecb364fe258809c79a5234c6ece5a75c64722772eba01b02786'){throw 'Unverified Electron archive against pinned official release digest'}
+          7z x "$p/$zip" "-o$p/electron" -y | Out-Null; if($LASTEXITCODE -ne 0){throw 'Electron unzip'}
+          Copy-Item .github/acceptance/lifetime/* $p
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$p/Probe.exe" "$p/Probe.cs"
+          if($LASTEXITCODE -ne 0){throw 'GUI marker compile'}; $env:CARPUS_PROBE=$p;node "$p/compare.cjs"
+          if($LASTEXITCODE -ne 0){throw 'host comparison failed'}
+          & "$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319/csc.exe" /nologo /target:winexe "/out:$p/Restarted.exe" "$p/Restarted.cs"
+          if($LASTEXITCODE -ne 0){throw 'relaunch marker compile'}
+          bun build apps/electron/src/main/lib/updater/windows-update-handoff.ts --target=node --format=cjs "--outfile=$p/real-handoff.cjs"
+          if($LASTEXITCODE -ne 0){throw 'exact launcher compile'}; Copy-Item apps/electron/resources/windows-update/apply.ps1 "$p/actual.ps1"
+          & "$p/real-fixtures.ps1"
