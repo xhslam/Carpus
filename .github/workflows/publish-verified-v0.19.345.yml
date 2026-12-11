@@ -1,0 +1,73 @@
+name: Publish verified Carpus v0.19.345
+on:
+  push:
+    branches: [release-trigger/carpus-v0.19.345]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: carpus-release-publish
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: v0.19.345
+      VERIFIED_SHA: a51a12802a02ecc763b3f3358a8a4575af65f465
+      VERIFIED_TREE: 6324f7afb9c5e66391ba8e9b6e119dfc6f399308
+      ACCEPTANCE_RUN: '48821859894'
+      ACCEPTANCE_SHA: e604d54afdac6a548599058ac2369d360af1163d
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: a51a12802a02ecc763b3f3358a8a4575af65f465
+      - uses: ./.github/actions/setup-bun
+      - name: Verify approved source, version and successful package acceptance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'xhslam/Carpus'
+          test "$(git rev-parse HEAD)" = "$VERIFIED_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$VERIFIED_TREE"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          bun -e 'import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; releaseVersion(process.env.RELEASE_TAG!, pkg.version)'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN" | jq -e --arg sha "$ACCEPTANCE_SHA" '.head_sha == $sha and .status == "completed" and .conclusion == "success"'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$ACCEPTANCE_RUN/jobs" | jq -e '([.jobs[] | select(.conclusion == "success") | .name] | sort) == ["build (linux-x64)","build (mac-arm64)","build (mac-x64)","build (win-x64)","check"] and any(.jobs[] | select(.name == "build (win-x64)") | .steps[]; .name == "Install Windows candidate into a clean runner directory" and .conclusion == "success") and any(.jobs[] | select(.name == "check") | .steps[]; .name == "Verify shipped update controls in a real Electron window" and .conclusion == "success")'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48826086621" | jq -e '.head_sha == "e5ef6d51af716a4c314139964825825b28867253" and .status == "completed" and .conclusion == "success"'
+      - name: Download exact checked artifacts and verify archive hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir release-input
+          while read -r id target expected; do
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id" | jq -e --arg target "$target" --arg sha "$ACCEPTANCE_SHA" --arg digest "sha256:$expected" --argjson run "$ACCEPTANCE_RUN" '.name == $target and .expired == false and .digest == $digest and .workflow_run.head_sha == $sha and .workflow_run.id == $run'
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/$target.zip"
+            printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$target.zip" | sha256sum -c -
+            unzip -q "$RUNNER_TEMP/$target.zip" -d "release-input/$target"
+            rm "$RUNNER_TEMP/$target.zip"
+          done <<'ARTIFACTS'
+          16544551104 win-x64 e5e56ca88fd314640f8f17cad1bf64f2b4617d4300820d19e453bfb8ea490fe6
+          16544098272 mac-arm64 dd398aaf2bafa64966e090e8057716f4dde54ce39f2707cadc3ead40459ff98d
+          16543704526 linux-x64 a8ffdbefc92053584cc306d34fa4b3970f891607680cfced638523812f865b2a
+          16542934841 mac-x64 f204645bf158f4d036f15066e0cb062034c0f4c239a4a038594d1aa4f821efb5
+          ARTIFACTS
+      - name: Validate and assemble the four platforms and updater metadata
+        run: bun run apps/electron/scripts/release-artifacts.ts assemble release-input release-output "$RELEASE_TAG"
+      - name: Require the new Windows feed and forbid advertising to the legacy channel
+        run: |
+          set -euo pipefail
+          test -f release-output/releases.win-v2.json
+          test ! -e release-output/releases.win.json
+      - name: Create the release tag on the exact verified main commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$VERIFIED_SHA"
+          git push origin "$VERIFIED_SHA:refs/tags/$RELEASE_TAG"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.type + ":" + .object.sha')" = "commit:$VERIFIED_SHA"
+      - name: Verify downloaded draft assets before publishing with the official script
+        run: bun run apps/electron/scripts/publish-release.ts release-output "$RELEASE_TAG"
