@@ -118,11 +118,16 @@ function setStatus(status: UpdateStatus): void {
 }
 
 const updateInstallCoordinator = createUpdateInstallCoordinator({
-  prepare: () => prepareForInstall(),
+  prepare: async () => {
+    // Confirm the real, policy-approved installer is already ready BEFORE sacrificing any live app service.
+    if (process.platform === 'win32') { if (!windowsUpdater) throw new Error('当前 Windows 安装不支持应用内更新'); await windowsUpdater.prepareNative() }
+    if (hasActiveAgents()) throw new Error('已有 Agent 开始工作；请在空闲时重试')
+    await prepareForInstall()
+  },
   install: async () => {
     if (process.platform === 'win32') {
       if (!windowsUpdater) throw new Error('当前 Windows 安装不支持应用内更新')
-      await windowsUpdater.apply()
+      await windowsUpdater.commitNative()
     }
     // 退出清理已经完成，移除窗口隐藏到托盘的监听器后即可安全退出。
     for (const w of BrowserWindow.getAllWindows()) {
@@ -132,6 +137,7 @@ const updateInstallCoordinator = createUpdateInstallCoordinator({
     else autoUpdater.quitAndInstall(true, true)
   },
   onError: error => {
+    windowsUpdater?.cancelNative()
     windowsUpdater?.reset()
     console.error('[更新] 安装前退出清理或安装器启动失败:', error)
     const reason = error instanceof Error ? error.message : String(error)

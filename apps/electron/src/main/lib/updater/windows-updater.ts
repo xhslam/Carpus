@@ -2,7 +2,7 @@ import type { UpdateInfo, VelopackAsset } from 'velopack'
 import { GITHUB_RELEASE_REPO } from '../github-release-client'
 import type { UpdateStatus } from './updater-types'
 import { isNewerVersion } from './version'
-import { startWindowsUpdateHandoff } from './windows-update-handoff'
+import { prepareWindowsUpdateHandoff, type PreparedWindowsHandoff } from './windows-update-handoff'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -95,10 +95,16 @@ export function createInstalledWindowsUpdater(version: string, setStatus: (statu
   const { GithubSource, UpdateManager } = require('velopack') as typeof import('velopack')
   const { owner, repo } = GITHUB_RELEASE_REPO
   const manager = new UpdateManager(new GithubSource(`https://github.com/${owner}/${repo}`))
-  return createWindowsUpdater(manager, version, setStatus, {
+  let prepared: PreparedWindowsHandoff | undefined
+  const updater = createWindowsUpdater(manager, version, setStatus, {
     shouldDownload, onCheckComplete,
-    apply: asset => startWindowsUpdateHandoff(process.execPath, process.resourcesPath, version, asset),
+    apply: async asset => { prepared = await prepareWindowsUpdateHandoff(process.execPath, process.resourcesPath, version, asset) },
   })
+  return { ...updater,
+    async prepareNative() { await updater.apply(); if (!prepared) throw new Error('Windows 更新器未就绪') },
+    async commitNative() { if (!prepared) throw new Error('Windows 更新交接丢失'); await prepared.commit(); prepared=undefined },
+    cancelNative() { prepared?.cancel(); prepared=undefined },
+  }
 }
 
 /** 安装失败会重启旧版；同一版本暂缓自动重启，用户仍可主动重试。 */

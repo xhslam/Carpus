@@ -1,4 +1,4 @@
-# Carpus Windows 更新：在同盘的安装根旁准备新版；不进入用户数据目录。
+﻿# Carpus Windows 更新：在同盘的安装根旁准备新版；不进入用户数据目录。
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -45,10 +45,17 @@ try {
   $lock = [IO.File]::Open([IO.Path]::Combine($root, 'carpus-update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
   # 旧应用使用自己的退出屏障；不强制终止进程，也不把工作目录设在 current 内。
   $oldProcess = Get-Process -Id ([int] $env:CARPUS_UPDATE_PID) -ErrorAction SilentlyContinue
-  if ($oldProcess) {
-    if ($oldProcess.Path -ne $exe) { throw '退出进程与当前安装不匹配' }
-    if (-not $oldProcess.WaitForExit(60000)) { throw '等待旧版退出超时' }
+  if ($oldProcess -and $oldProcess.Path -ne $exe) { throw '退出进程与当前安装不匹配' }
+  # A packaged app stays open until this actual installer holds its native lock. IPC
+  # here is an inherited anonymous pipe, never a network listener or public socket.
+  if ($env:CARPUS_HANDOFF_TOKEN) {
+    $tokenId = $env:CARPUS_HANDOFF_TOKEN
+    if ($tokenId -notmatch '^[a-f0-9-]{36}$' -or -not $oldProcess) { throw '更新交接无效' }
+    [Console]::Out.WriteLine('CARPUS_READY ' + $tokenId); [Console]::Out.Flush()
+    if ([Console]::In.ReadLine() -cne ('CARPUS_COMMIT ' + $tokenId)) { throw '应用未确认安装' }
+    [Console]::Out.WriteLine('CARPUS_ARMED ' + $tokenId); [Console]::Out.Flush()
   }
+  if ($oldProcess -and -not $oldProcess.WaitForExit(60000)) { throw '等待旧版退出超时' }
   $oldExited = $true
   if ((Read-Version $current) -eq $newVersion) { Start-Carpus; exit 0 }
   if ((Read-Version $current) -ne $oldVersion) { throw '当前安装版本已变化' }

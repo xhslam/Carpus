@@ -178,6 +178,7 @@ export function UpdateCard(): React.ReactElement | null {
         </div>
       </SettingsRow>
 
+      {status.status === 'error' && <p className="px-4 pb-3 text-xs text-muted-foreground">仍无法更新时，可 <button type="button" className="underline" onClick={handleGoToDownload}>打开官方安装包页面</button>。不会自动跳转。</p>}
       {status.status === 'downloading' && (
         <div className="px-4 pb-3"><progress className="w-full accent-primary" aria-label="下载进度" max={100}
           value={status.progress?.total ? Math.min(100, Math.max(0, status.progress.percent)) : undefined} /></div>
