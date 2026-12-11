@@ -1,0 +1,19 @@
+name: Diagnose packaged Windows helper process mode (no publish)
+on:
+  push:
+    branches: [verify/carpus-powershell-pipe-diagnostic]
+permissions: { contents: read }
+jobs:
+  observe:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Ordinary system PowerShell startup with exact app handle parameters
+        shell: pwsh
+        run: |
+          $source=@'
+          const { spawn }=require('node:child_process');const { writeFileSync }=require('node:fs');const { join }=require('node:path');const dir=process.env.RUNNER_TEMP;const exe=join(process.env.SystemRoot,'System32','WindowsPowerShell','v1.0','powershell.exe');const script=join(dir,'fixed helper fixture.ps1');writeFileSync(script,"\uFEFF[Console]::Out.WriteLine('START');[Console]::Out.Flush();$v=[Console]::In.ReadLine();[Console]::Out.WriteLine('END '+$v)");(async()=>{for (const detached of [true,false])for(const windowsHide of [true,false]){const p=spawn(exe,['-NoLogo','-NoProfile','-NonInteractive','-File',script],{cwd:dir,env:{...process.env},detached,stdio:['pipe','pipe','pipe'],windowsHide});let out='',err='';p.stdout.on('data',x=>{out+=x;if(out.includes('START')&&!p.stdin.destroyed)p.stdin.end('ok\n')});p.stderr.on('data',x=>err+=x);p.stdin.on('error',()=>{});const tim=setTimeout(()=>p.kill(),9000);const code=await new Promise(r=>p.once('close',r));clearTimeout(tim);console.log(JSON.stringify({detached,windowsHide,code,out,err}));}})().catch(e=>{console.error(e);process.exit(1)});
+          '@
+          $p=Join-Path $env:RUNNER_TEMP 'helper-probe.cjs'; [IO.File]::WriteAllText($p,$source); node $p
