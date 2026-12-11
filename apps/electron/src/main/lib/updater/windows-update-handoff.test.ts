@@ -9,6 +9,21 @@ import JSZip from 'jszip'
 import { fileURLToPath } from 'node:url'
 const scriptPath = fileURLToPath(new URL('../../../../resources/windows-update/apply.ps1', import.meta.url))
 const powershell = join(process.env.SystemRoot ?? 'C:/Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe')
+/** The Windows installer deliberately outlives its parent. Bun's synchronous rm
+ * can see the worker's cwd or the newly started program before handles close.
+ * Retry asynchronously only on known transient Windows sharing failures. */
+async function removeWorkerFixture(directory: string): Promise<void> {
+  let error: unknown
+  for (let i = 0; i < 100; i++) {
+    try { rmSync(directory, {recursive: true, force: true}); return }
+    catch (e) {
+      error = e
+      if (!['EBUSY','EACCES','EPERM','ENOTEMPTY'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
+    }
+    await new Promise(r => setTimeout(r, 150))
+  }
+  throw error
+}
 const metadata = (version: string) => `<package><metadata><id>com.carpus.app</id><mainExe>Carpus.exe</mainExe><channel>win-v2</channel><version>${version}</version></metadata></package>`
 
 test.skipIf(process.platform !== 'win32')('Given 真实 Windows 替换助手 When 收到已校验全量包 Then 替换程序而保留外部数据；损坏包不更新', async () => {
@@ -101,7 +116,7 @@ test.skipIf(process.platform !== 'win32')('Packaged launcher reaches ready and c
     const r = spawnSync(exe,[testMain],{cwd:current,timeout:25_000,windowsHide:true,encoding:'utf8'})
     if (r.status !== 0 || !r.stdout?.includes('ACTUAL_NATIVE_READY_AND_CANCELLED')) throw new Error(String(r.error ?? '')+' '+r.stderr+' '+r.stdout)
     expect(readFileSync(join(current,'sq.version'),'utf8')).toBe(metadata('1.0.0'))
-  } finally { rmSync(directory,{recursive:true,force:true,maxRetries:10,retryDelay:150}) }
+  } finally { await removeWorkerFixture(directory) }
 }, 40_000)
 
 test.skipIf(process.platform !== 'win32')('Confirmed installer survives the real Node parent exiting and replaces the expected disk payload', async () => {
@@ -134,5 +149,5 @@ test.skipIf(process.platform !== 'win32')('Confirmed installer survives the real
     const backup=readFileSync(join(root,'carpus-update.previous'),'utf8').trim()
     expect(readFileSync(join(dir,backup,'old-only'),'utf8')).toBe('saved previous version')
     expect(readFileSync(join(dir,'user.fixture'),'utf8')).toBe('retained')
-  }finally{rmSync(dir,{recursive:true,force:true,maxRetries:10,retryDelay:150})}
+  }finally{await removeWorkerFixture(dir)}
 },50_000)
