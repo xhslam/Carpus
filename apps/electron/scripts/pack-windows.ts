@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import pkg from '../package.json'
-import { artifactName, validateWindowsTarget, WINDOWS_FEED, WINDOWS_PACK_ID } from './release-artifacts'
+import { artifactName, validateWindowsTarget, WINDOWS_FEED, WINDOWS_PACK_ID, WINDOWS_UPDATE_CHANNEL } from './release-artifacts'
 
 const out = resolve(import.meta.dir, '../out')
 const unpacked = join(out, 'win-unpacked')
@@ -28,7 +28,7 @@ try {
     '--source', 'https://api.nuget.org/v3/index.json'])
   run(join(tools, 'vpk.exe'), ['--skip-updates', 'pack',
     '--packId', WINDOWS_PACK_ID, '--packTitle', 'Carpus', '--packAuthors', 'Erlich Liu', '--packVersion', pkg.version,
-    '--runtime', 'win-x64', '--channel', 'win', '--packDir', unpacked, '--mainExe', 'Carpus.exe',
+    '--runtime', 'win-x64', '--channel', WINDOWS_UPDATE_CHANNEL, '--packDir', unpacked, '--mainExe', 'Carpus.exe',
     '--icon', resolve(import.meta.dir, '../resources/icon.ico'), '--noPortable', '--delta', 'None', '--outputDir', stage])
   const setups = readdirSync(stage).filter(name => /Setup\.exe$/i.test(name))
   if (setups.length !== 1) throw new Error('vpk 没有生成唯一的 Windows Setup')

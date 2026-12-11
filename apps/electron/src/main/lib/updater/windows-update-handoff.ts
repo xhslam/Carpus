@@ -16,7 +16,7 @@ export async function prepareWindowsUpdateHandoff(executable: string, resources:
   if (basename(current).toLowerCase() !== 'current' || basename(executable).toLowerCase() !== 'carpus.exe') throw new Error('Windows 应用没有通过标准安装包安装')
   const root = dirname(current)
   if (!process.env.SystemRoot || !/^[0-9a-f]{64}$/i.test(asset.SHA256)) throw new Error('更新辅助进程缺少系统路径或更新包摘要')
-  if (!/^com\.carpus\.app-\d+\.\d+\.\d+(?:-win)?-full\.nupkg$/.test(asset.FileName)) throw new Error('更新包文件名不可用')
+  if (!/^com\.carpus\.app-\d+\.\d+\.\d+-win-v2-full\.nupkg$/.test(asset.FileName)) throw new Error('更新包文件名不可用')
   const pkg = lstatSync(join(root, 'packages', asset.FileName))
   if (!pkg.isFile() || pkg.isSymbolicLink() || pkg.size !== asset.Size) throw new Error('更新包尚未就绪')
   const script = join(resources, 'windows-update', 'apply.ps1')
@@ -25,12 +25,14 @@ export async function prepareWindowsUpdateHandoff(executable: string, resources:
   const id = randomUUID()
   const child = spawn(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
     ['-NoLogo', '-NoProfile', '-NonInteractive', '-File', script], {
-      cwd: root, detached: true, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+      // Windows children survive a normal parent exit. DETACHED_PROCESS can deprive
+      // Windows PowerShell of its console host before anonymous-pipe negotiation.
+      cwd: root, detached: false, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
       env: { ...process.env, CARPUS_UPDATE_ROOT: root, CARPUS_UPDATE_PID: String(process.pid),
         CARPUS_UPDATE_FROM: currentVersion, CARPUS_UPDATE_TO: asset.Version,
         CARPUS_UPDATE_FILE: asset.FileName, CARPUS_UPDATE_SHA256: asset.SHA256, CARPUS_HANDOFF_TOKEN: id },
     })
-  let buffer = '', stderr = '', phase: 'starting' | 'ready' | 'committing' | 'armed' | 'stopped' = 'starting'
+  let buffer = '', stderr = '', stdoutDiagnostic = '', phase: 'starting' | 'ready' | 'committing' | 'armed' | 'stopped' = 'starting'
   let timer: ReturnType<typeof setTimeout> | undefined
   let rejectPending: (e: Error) => void = () => {}, ready: () => void = () => {}, armed: () => void = () => {}
   const clear = () => { if (timer) clearTimeout(timer); timer = undefined }
@@ -40,7 +42,7 @@ export async function prepareWindowsUpdateHandoff(executable: string, resources:
     phase = 'stopped'; clear()
     try { if (child.exitCode === null) child.kill() } catch {}
     releasePipes()
-    if (stderr.trim()) console.warn('[Windows 更新] 安装器未接管:', stderr.trim().slice(-700))
+    if (stderr.trim() || stdoutDiagnostic.trim()) console.warn('[Windows 更新] 安装器未接管:', (stderr.trim() || stdoutDiagnostic.trim()).slice(-700))
     rejectPending(new Error('Windows 更新器未能接管；应用不会为这次更新退出。' + detail))
   }
   const deadline = () => { clear(); timer = setTimeout(() => stop('连接更新器超时。'), 15_000) }
@@ -53,10 +55,12 @@ export async function prepareWindowsUpdateHandoff(executable: string, resources:
       const line=buffer.slice(0,lineEnd).trim();buffer=buffer.slice(lineEnd+1)
       if(line==='CARPUS_READY '+id && phase==='starting'){ phase='ready'; clear(); ready() }
       else if(line==='CARPUS_ARMED '+id && phase==='committing'){ phase='armed'; clear(); armed(); releasePipes() }
+      else if (line) stdoutDiagnostic = (stdoutDiagnostic + line + '\n').slice(-700)
     }
   })
   child.on('error',() => stop('无法启动系统安装器。'))
-  child.once('exit',() => stop('系统安装器提前退出。'))
+  // close (not exit) waits for pending stdout/stderr and their diagnostics.
+  child.once('close',(code, signal) => stop(`系统安装器提前退出 (${code ?? signal})。`))
   child.stdin.on('error',() => stop('安装器连接已断开。'))
   await prepared
   return {

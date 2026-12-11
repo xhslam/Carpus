@@ -21,7 +21,7 @@ function Read-Version([string] $dir) {
   $xml = New-Object System.Xml.XmlDocument
   $xml.XmlResolver = $null
   $xml.Load([IO.Path]::Combine($dir, 'sq.version'))
-  if ($xml.package.metadata.id -ne 'com.carpus.app' -or $xml.package.metadata.mainExe -ne 'Carpus.exe') { throw '安装清单不匹配' }
+  if ($xml.package.metadata.id -ne 'com.carpus.app' -or $xml.package.metadata.mainExe -ne 'Carpus.exe' -or $xml.package.metadata.channel -cne 'win-v2') { throw '安装清单不匹配' }
   return [string] $xml.package.metadata.version
 }
 function Move-Directory([string] $from, [string] $to) {
@@ -39,7 +39,7 @@ try {
   $packages = [IO.Path]::Combine($root, 'packages')
   Check-Directory $packages
   $name = $env:CARPUS_UPDATE_FILE
-  if ($name -cne "com.carpus.app-$newVersion-full.nupkg" -and $name -cne "com.carpus.app-$newVersion-win-full.nupkg") { throw '更新包名无效' }
+  if ($name -cne "com.carpus.app-$newVersion-win-v2-full.nupkg") { throw '更新包名无效' }
   $package = [IO.Path]::Combine($packages, $name)
   if (([IO.File]::GetAttributes($package) -band [IO.FileAttributes]::ReparsePoint)) { throw '更新包路径无效' }
   $lock = [IO.File]::Open([IO.Path]::Combine($root, 'carpus-update.lock'), 'OpenOrCreate', 'ReadWrite', 'None')

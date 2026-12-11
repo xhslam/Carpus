@@ -42,7 +42,8 @@ describe('Given 标签发布工作流', () => {
     expect(pack?.if).toBe("runner.os == 'Windows'")
     expect(steps.find(step => step.run?.startsWith('bunx --no-install electron-builder'))?.if).toBe("runner.os != 'Windows'")
     const paths = steps.find(step => step.uses?.startsWith('actions/upload-artifact'))?.with?.path
-    expect(paths).toContain('out/releases.win.json')
+    expect(paths).toContain('out/releases.win-v2.json')
+    expect(paths).not.toContain('out/releases.win.json')
     expect(paths).toContain('out/*.nupkg')
   })
   test('When 上游设计资源准备失败 Then 构建前恢复已发布的固定快照', () => {

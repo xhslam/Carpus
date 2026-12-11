@@ -22,7 +22,7 @@ export function createWindowsUpdater(manager: Manager, currentVersion: string, s
     const stem = `${appId}-${asset.Version}`
     return asset.PackageId === appId && asset.Type === 'Full' && /^\d+\.\d+\.\d+$/.test(asset.Version)
       && isNewerVersion(asset.Version, currentVersion)
-      && [`${stem}-full.nupkg`, `${stem}-win-full.nupkg`].includes(asset.FileName)
+      && asset.FileName === `${stem}-win-v2-full.nupkg`
   }
   async function check(): Promise<void> {
     try {

@@ -7,7 +7,10 @@ import { writeTextFileAtomic } from '../src/main/lib/safe-file'
 
 export const releaseTargets = ['mac-arm64', 'mac-x64', 'win-x64', 'linux-x64'] as const
 export type ReleaseTarget = typeof releaseTargets[number]
-export const WINDOWS_FEED = 'releases.win.json'
+// The pre-bridge Windows client may exit without installing. Never advertise a new
+// package on its legacy channel. Velopack selects this value from installed sq.version.
+export const WINDOWS_UPDATE_CHANNEL = 'win-v2'
+export const WINDOWS_FEED = `releases.${WINDOWS_UPDATE_CHANNEL}.json`
 export const WINDOWS_PACK_ID = 'com.carpus.app'
 interface UpdateFile { url: string; sha512: string; size: number; blockMapSize?: number }
 interface UpdateManifest { version: string; files: UpdateFile[]; path: string; sha512: string; releaseDate?: string }
@@ -64,6 +67,7 @@ async function validateManifest(directory: string, manifest: UpdateManifest): Pr
 
 /** 仅发布本次 Windows 全量包，不能混入过期 feed、delta 或其他安装器的清单。 */
 export async function validateWindowsTarget(directory: string, version: string): Promise<string> {
+  if (readdirSync(directory).some(name => name.toLowerCase() === 'releases.win.json')) throw new Error('拒绝发布旧版 Windows 更新清单')
   const setup = regularFile(directory, artifactName(version, 'win-x64', 'exe'))
   if (await Bun.file(setup).slice(0, 2).text() !== 'MZ') throw new Error('Windows Setup 格式错误')
   const feed = JSON.parse(readFileSync(regularFile(directory, WINDOWS_FEED), 'utf8')) as {
@@ -73,7 +77,7 @@ export async function validateWindowsTarget(directory: string, version: string):
   const asset = feed.Assets[0]
   const stem = `${WINDOWS_PACK_ID}-${version}`
   if (!asset || asset.PackageId !== WINDOWS_PACK_ID || asset.Version !== version || asset.Type !== 'Full'
-      || ![`${stem}-full.nupkg`, `${stem}-win-full.nupkg`].includes(asset.FileName)) throw new Error('Windows 更新清单的版本、应用 ID 或文件名无效')
+      || asset.FileName !== `${stem}-${WINDOWS_UPDATE_CHANNEL}-full.nupkg`) throw new Error('Windows 更新清单的版本、应用 ID 或文件名无效')
   const file = regularFile(directory, asset.FileName)
   if (!Number.isSafeInteger(asset.Size) || asset.Size !== lstatSync(file).size) throw new Error(`文件大小不匹配: ${asset.FileName}`)
   if (typeof asset.SHA256 !== 'string' || asset.SHA256.toLowerCase() !== await digest(file, 'sha256')) throw new Error(`SHA-256 不匹配: ${asset.FileName}`)

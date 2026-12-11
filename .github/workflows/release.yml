@@ -155,7 +155,7 @@ jobs:
             apps/electron/out/*.zip
             apps/electron/out/*.exe
             apps/electron/out/*.nupkg
-            apps/electron/out/releases.win.json
+            apps/electron/out/releases.win-v2.json
             apps/electron/out/*.AppImage
             apps/electron/out/*.deb
             apps/electron/out/*.blockmap

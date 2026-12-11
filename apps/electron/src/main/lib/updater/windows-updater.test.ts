@@ -8,7 +8,7 @@ function fixture() {
   const statuses: UpdateStatus[] = []
   const installs: { update: UpdateInfo | VelopackAsset; silent: boolean; restart: boolean }[] = []
   const asset = (Version: string): VelopackAsset => ({
-    PackageId: 'com.carpus.app', Version, FileName: `com.carpus.app-${Version}-full.nupkg`, Size: 100,
+    PackageId: 'com.carpus.app', Version, FileName: `com.carpus.app-${Version}-win-v2-full.nupkg`, Size: 100,
     Type: 'Full', SHA1: '0'.repeat(40), SHA256: '0'.repeat(64), NotesMarkdown: '', NotesHtml: '',
   })
   const manager = {
@@ -108,6 +108,15 @@ describe('Given Windows 使用 Velopack 更新', () => {
     f.manager.downloadFailure = false
     await f.updater.check()
     expect(f.status()).toMatchObject({ status: 'downloaded', version: '1.1.0' })
+  })
+  test('Legacy and unrelated channel filenames are not offered even when the version is higher', async () => {
+    for (const tail of ['-full.nupkg', '-win-full.nupkg', '-beta-full.nupkg']) {
+      const f = fixture(), pkg = f.asset('1.1.0')
+      f.manager.remote = { ...pkg, FileName: 'com.carpus.app-1.1.0' + tail }
+      await f.updater.check()
+      expect(f.status()).toMatchObject({status: 'error'})
+      expect(f.manager.downloadCount).toBe(0)
+    }
   })
   test('When feed 返回其它应用的包 Then 拒绝下载', async () => {
     const f = fixture()
