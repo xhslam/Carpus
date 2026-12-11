@@ -1,0 +1,40 @@
+name: Carpus turn acceptance card verification
+on:
+  push:
+    branches: [verify/carpus-turn-acceptance]
+permissions:
+  contents: read
+jobs:
+  renderer-acceptance:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Existing turn summaries and new acceptance-card behavior
+        env:
+          ARTIFACTS_DIR: /tmp/carpus-turn-acceptance-artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=apps/electron/src/renderer/components/agent
+          mapfile -t new < <(find "$d" apps/electron/src/renderer/lib -type f \( -iname '*turn*acceptance*test.ts' -o -iname '*turn*acceptance*test.tsx' \) | sort -u)
+          if [ "${#new[@]}" -eq 0 ]; then echo 'No acceptance-card tests were found'; exit 1; fi
+          xvfb-run -a dbus-run-session -- bun test "${new[@]}" "$d/TurnFileChangesSummary.browser.test.ts" "$d/AgyActivityPanel.browser.test.ts" "$d/on-demand/right-panel-contract.browser.test.ts" apps/electron/src/main/lib/turn-file-changes.test.ts
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: turn-acceptance-preview
+          path: /tmp/carpus-turn-acceptance-artifacts/
+          if-no-files-found: error
