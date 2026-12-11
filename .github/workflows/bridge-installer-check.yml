@@ -1,0 +1,27 @@
+name: Verify normal Windows default directory and installed application launcher
+on:
+  push:
+    branches: [verify/carpus-default-v2-installer-345]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  bridge:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-bun
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          name: win-x64
+          run-id: 48812513628
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apps/electron/out
+      - run: node --experimental-strip-types .github/acceptance/carpus-manual-bridge.ts staged
