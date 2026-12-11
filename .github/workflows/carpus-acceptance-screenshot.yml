@@ -15,7 +15,7 @@ jobs:
           node-version: 22
       - run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xauth dbus-x11
+          sudo apt-get install -y xvfb xauth dbus-x11 fonts-noto-cjk
       - run: bun install --frozen-lockfile
       - run: bun run apps/electron/scripts/install-electron.ts
       - run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/renderer/components/agent/TurnAcceptanceCard.browser.test.ts
