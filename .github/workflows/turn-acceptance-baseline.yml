@@ -1,0 +1,55 @@
+name: Carpus acceptance card baseline comparison
+on:
+  push:
+    branches: [verify/carpus-turn-acceptance-baseline]
+permissions:
+  contents: read
+jobs:
+  baseline:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: unchanged-main
+            source: a85c7802360adea99c9f110fe2608235c7126278
+          - name: acceptance-card
+            source: 891a356651604e8802536aed87a2a9f33b9c0b26
+    name: renderer (${{ matrix.name }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.source }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11 at-spi2-core
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Existing sidebar contract with unchanged assertions
+        run: |
+          set -euo pipefail
+          xvfb-run -a dbus-run-session -- bun test apps/electron/src/renderer/components/agent/on-demand/right-panel-contract.browser.test.ts 2>&1 | tee "$RUNNER_TEMP/sidebar-contract.log"
+      - name: New receipt and adjacent-regression tests
+        if: always() && matrix.name == 'acceptance-card'
+        env:
+          ARTIFACTS_DIR: /tmp/carpus-acceptance-evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          d=apps/electron/src/renderer/components/agent
+          xvfb-run -a dbus-run-session -- bun test "$d/TurnAcceptanceCard.browser.test.ts" "$d/turn-acceptance.test.ts" "$d/TurnFileChangesSummary.browser.test.ts" "$d/AgyActivityPanel.browser.test.ts" apps/electron/src/main/lib/turn-file-changes.test.ts 2>&1 | tee "$RUNNER_TEMP/new-card-tests.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: evidence-${{ matrix.name }}
+          if-no-files-found: warn
+          path: |
+            ${{ runner.temp }}/sidebar-contract.log
+            ${{ runner.temp }}/new-card-tests.log
+            /tmp/carpus-acceptance-evidence/
