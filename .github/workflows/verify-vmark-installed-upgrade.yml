@@ -1,11 +1,15 @@
 name: Verify Carpus installed Windows upgrade
 on:
   push:
-    branches: [verify/carpus-vmark-real-windows-upgrade-final]
+    branches: [verify/carpus-dual-native-345]
 permissions:
   contents: read
 jobs:
   upgrade:
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [staged, feed]
     runs-on: windows-latest
     timeout-minutes: 65
     defaults:
@@ -18,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b738e6779fae285955cf54cf7835bf425e52ec7d
+          ref: 36b7911284b7416f7d247b936754354d805b43e1
           persist-credentials: false
       - name: Checkout test driver without changing product
         uses: actions/checkout@v4
@@ -29,8 +33,8 @@ jobs:
           persist-credentials: false
       - name: Pin actual candidate source
         run: |
-          test "$(git rev-parse HEAD)" = 'b738e6779fae285955cf54cf7835bf425e52ec7d'
-          test "$(git rev-parse 'HEAD^{tree}')" = '12d33af08d2d572d4dd3c5c7b05d1915ff26aaeb'
+          test "$(git rev-parse HEAD)" = '36b7911284b7416f7d247b936754354d805b43e1'
+          test "$(git rev-parse 'HEAD^{tree}')" = '520dc20660112e3f77c08d839233ac4454101816'
       - uses: ./.github/actions/setup-bun
       - uses: actions/setup-node@v4
         with:
@@ -52,10 +56,14 @@ jobs:
       - run: rustup toolchain install 1.89.0 --profile minimal
       - run: bun install --frozen-lockfile
       - run: bun run apps/electron/scripts/install-electron.ts
-      - name: Stage a test-only successor version
+      - name: Stamp only the private client version below the existing public release for the real feed lane
+        if: matrix.mode == 'feed'
         run: |
-          bun -e 'import {readFileSync,writeFileSync} from "node:fs"; const f="apps/electron/package.json"; const s=readFileSync(f,"utf8"); if(!s.includes("\"version\": \"0.19.344\"")) throw new Error("Unexpected baseline version"); writeFileSync(f,s.replace("\"version\": \"0.19.344\"","\"version\": \"0.19.345\""))'
+          node -e "const fs=require('node:fs');const f='apps/electron/package.json';const s=fs.readFileSync(f,'utf8');if(JSON.parse(s).version!=='0.19.345')throw Error('version');fs.writeFileSync(f,s.replace('0.19.345','0.19.343'))"
           test "$(git diff --name-only)" = 'apps/electron/package.json'
+      - name: Verify exact release source is unmodified for upgrade target
+        if: matrix.mode == 'staged'
+        run: git diff --exit-code --
       - name: Prepare fixed design snapshot
         id: design
         continue-on-error: true
@@ -78,7 +86,9 @@ jobs:
         working-directory: apps/electron
         run: bun run pack:win
       - name: Validate staged installer, manifest, and payload hashes
-        run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 v0.19.345
+        run: |
+          tag="$(node -p "'v'+require('./apps/electron/package.json').version")"
+          bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 "$tag"
       - name: Upgrade the exact released installation with its unmodified installed helper
         timeout-minutes: 15
-        run: bun .runner/.github/acceptance/carpus-windows-upgrade.ts
+        run: node --experimental-strip-types .runner/.github/acceptance/carpus-windows-upgrade.ts ${{ matrix.mode }}
