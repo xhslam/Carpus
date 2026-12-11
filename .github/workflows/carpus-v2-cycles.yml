@@ -1,0 +1,98 @@
+name: Verify durable Windows win-v2 with a private next release
+on:
+  push:
+    branches: [verify/carpus-forward-and-shared-profile-345]
+permissions:
+  contents: read
+jobs:
+  upgrade:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2c508114aac2bf3931d5cdd9fb147fe7f52fe725
+          persist-credentials: false
+      - name: Checkout test driver without changing product
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .runner
+          sparse-checkout: .github/acceptance
+          persist-credentials: false
+      - name: Pin actual candidate source
+        run: |
+          test "$(git rev-parse HEAD)" = '2c508114aac2bf3931d5cdd9fb147fe7f52fe725'
+          test "$(git rev-parse 'HEAD^{tree}')" = '6324f7afb9c5e66391ba8e9b6e119dfc6f399308'
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-win-x64-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Create isolated successor source stamped .346, without publishing
+        run: |
+          node .runner/.github/acceptance/carpus-private-v2.mjs successor
+          test "$(git diff --name-only)" = 'apps/electron/package.json'
+      - name: Prepare fixed design snapshot
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the same validated snapshot if upstream is unavailable
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - run: bun run electron:build
+      - working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pack the staged successor locally, never publish
+        working-directory: apps/electron
+        run: bun run pack:win
+      - name: Validate staged installer, manifest, and payload hashes
+        run: |
+          tag="$(node -p "'v'+require('./apps/electron/package.json').version")"
+          bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 "$tag"
+      - name: Keep successor in disposable feed and adapt only the client provider constructor
+        run: |
+          node .runner/.github/acceptance/carpus-private-v2.mjs consumer
+          test "$(git diff --name-only -- apps/electron/package.json apps/electron/src apps/electron/resources/windows-update apps/electron/scripts .github/workflows)" = 'apps/electron/src/main/lib/updater/windows-updater.ts'
+      - name: Rebuild disposable .345 file-source client; no runtime override in product
+        working-directory: apps/electron
+        run: |
+          bun run build:main
+          bun run build:renderer
+          bun run pack:win
+      - name: Check v2 build for the disposable client
+        run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 v0.19.345
+      - name: Prove independent client update, true re-open and shared user profile; same-dir bridge has its own gate
+        timeout-minutes: 14
+        run: node --experimental-strip-types .runner/.github/acceptance/carpus-v2-linear.ts
