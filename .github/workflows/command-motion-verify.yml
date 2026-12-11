@@ -1,0 +1,32 @@
+name: Verify Carpus command motion in Electron
+on:
+  push:
+    branches: [verify/carpus-command-motion]
+permissions:
+  contents: read
+jobs:
+  motion:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xauth dbus-x11 fonts-noto-cjk
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Verify timeline layout, rotation, state fades and accessibility
+        env:
+          CARPUS_TRACE_VISIBLE: '1'
+        run: xvfb-run -a dbus-run-session -- bun test apps/electron/src/renderer/components/agent/ProcessBlockGroup.browser.test.ts
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-command-motion
+          path: /tmp/carpus-trace-command-*.png
+          if-no-files-found: warn
