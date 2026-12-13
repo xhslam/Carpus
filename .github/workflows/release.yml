@@ -1,17 +1,15 @@
 # 手动触发仅构建；标签触发在全部产物与远端附件校验后公开 Release。
-name: Release
+name: Carpus v0.19.346 verified storage release
 
 on:
-  workflow_dispatch: {}
   push:
-    tags:
-      - 'v*'
+    branches: [release-trigger/carpus-v0.19.346]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: carpus-release-v0.19.346
   cancel-in-progress: false
 
 jobs:
@@ -21,14 +19,27 @@ jobs:
       release_tag: ${{ steps.version.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 739fec069e9a4e7d609419dda241b586c0096d3f
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       - name: 校验标签、版本和仓库
         id: version
         env:
-          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          RELEASE_TAG: v0.19.346
         run: |
           bun -e 'import { appendFileSync } from "node:fs"; import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; const tag = process.env.RELEASE_TAG || `v${pkg.version}`; releaseVersion(tag, pkg.version); if (process.env.GITHUB_REPOSITORY !== "xhslam/Carpus") throw new Error("发布仓库不匹配"); appendFileSync(process.env.GITHUB_OUTPUT!, `release_tag=${tag}\n`)'
+      - name: Verify exact source and previously installed storage candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = xhslam/Carpus
+          test "$(git rev-parse HEAD)" = 739fec069e9a4e7d609419dda241b586c0096d3f
+          test "$(git rev-parse HEAD^{tree})" = 9d0085ccd080841cfa3616ef118b001e3063d7a5
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/jobs/151170072705" --jq .conclusion)" = success
+          bun test apps/electron/src/main/lib/agent-storage-properties.test.ts
       - name: 发布门禁回归
         run: bun test apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts apps/electron/scripts/sign-mac-app.test.ts apps/electron/scripts/install-electron.test.ts apps/electron/scripts/fetch-with-retry.test.ts apps/electron/scripts/prepare-officecli.test.ts apps/electron/scripts/genui-vite-plugin.test.ts apps/electron/src/main/lib/github-release-client.test.ts apps/electron/src/main/lib/updater/mac-update-policy.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-install-coordinator.test.ts
       - run: bun run typecheck
@@ -73,6 +84,9 @@ jobs:
       NODE_OPTIONS: '--max-old-space-size=6144'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 739fec069e9a4e7d609419dda241b586c0096d3f
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - uses: actions/setup-node@v4
         with:
@@ -144,6 +158,35 @@ jobs:
       - name: 校验 Windows 全量更新包归档
         if: runner.os == 'Windows'
         run: 7z t apps/electron/out/*.nupkg
+      - name: Check out the isolate-only Windows acceptance
+        if: runner.os == 'Windows'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-verification
+          persist-credentials: false
+      - name: Install the exact Windows release candidate and verify stored history
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'apps/electron/out/Carpus-0.19.346-win-x64.exe').Path
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Expected a clean disposable runner' }
+          $p = Start-Process $installer -ArgumentList '--silent' -Wait -PassThru
+          $exe = Join-Path $root 'current/Carpus.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Actual release installer failed' }
+          if (!(Select-String -LiteralPath (Join-Path $root 'current/sq.version') -Pattern '<version>0[.]19[.]346</version>' -Quiet)) { throw 'Wrong installed version' }
+          $original = (Get-FileHash 'apps/electron/out/win-unpacked/resources/app.asar' -Algorithm SHA256).Hash
+          if ($original -ne (Get-FileHash (Join-Path $root 'current/resources/app.asar') -Algorithm SHA256).Hash) { throw 'Installed executable payload mismatch' }
+          node release-verification/.github/acceptance/carpus-publish-installed.cjs candidate $exe $installer release-evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: windows-actual-installer-storage-evidence
+          path: release-evidence/
+          retention-days: 14
       - name: 保存已校验产物
         uses: actions/upload-artifact@v4
         with:
@@ -162,25 +205,75 @@ jobs:
             apps/electron/out/latest*.yml
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [check, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
+      pull-requests: write
     # 不允许不同版本同时修改 latest Release。
     concurrency:
       group: carpus-release-publish
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 739fec069e9a4e7d609419dda241b586c0096d3f
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - uses: actions/download-artifact@v4
         with:
           path: release-input
       - name: 重新校验所有平台并合并 macOS 更新清单
         run: bun run apps/electron/scripts/release-artifacts.ts assemble release-input release-output "$RELEASE_TAG"
+      - name: Promote only the exact validated PR and tag its merged checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$GITHUB_REPOSITORY" = xhslam/Carpus
+          test "$RELEASE_TAG" = v0.19.346
+          test "$(git rev-parse HEAD)" = 739fec069e9a4e7d609419dda241b586c0096d3f
+          test "$(git rev-parse HEAD^{tree})" = 9d0085ccd080841cfa3616ef118b001e3063d7a5
+          test -f release-output/releases.win-v2.json
+          test ! -e release-output/releases.win.json
+          json="$(gh api "$repo/pulls/4")"
+          jq -e '.head.sha == "739fec069e9a4e7d609419dda241b586c0096d3f" and .head.repo.full_name == "xhslam/Carpus" and .base.ref == "main" and .draft == false' <<<"$json"
+          if [[ "$(jq -r .merged <<<"$json")" == true ]]; then
+            merged="$(jq -er .merge_commit_sha <<<"$json")"
+          else
+            test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = a51a12802a02ecc763b3f3358a8a4575af65f465
+            result="$(gh api --method PUT "$repo/pulls/4/merge" -f "sha=739fec069e9a4e7d609419dda241b586c0096d3f" -f merge_method=merge)"
+            jq -e '.merged == true' <<<"$result"
+            merged="$(jq -er .sha <<<"$result")"
+          fi
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = "$merged"
+          test "$(gh api "$repo/git/commits/$merged" --jq .tree.sha)" = 9d0085ccd080841cfa3616ef118b001e3063d7a5
+          existing="$(gh api "$repo/git/matching-refs/tags/$RELEASE_TAG" | jq -r --arg ref "refs/tags/$RELEASE_TAG" '.[]|select(.ref==$ref)|.object.sha')"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "$repo/git/refs" -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$merged" >/dev/null
+          else
+            test "$existing" = "$merged"
+          fi
+          test "$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = "$merged"
+      - name: Prepare verified release notes without publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json; then
+            jq -e .isDraft release-state.json
+          else
+            cat > release-notes.md <<'NOTES'
+          - 修复会话日志末尾缺换行时，新旧记录相连的问题。
+          - 避免保存失败或历史文件被替换后继续读到过期数据。
+          - 不再为空的待发送队列反复读取大型会话历史；恢复有待发送消息的会话时，仍保留严格检查。
+
+          Windows：v0.19.345 可继续使用应用内更新。v0.19.344 或更早版本需先完整退出 Carpus（包括托盘），再运行 Windows 安装包覆盖一次。请勿卸载或删除数据。
+          macOS：临时签名，需手动替换安装。
+          NOTES
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Carpus $RELEASE_TAG" --notes-file release-notes.md
+          fi
       - name: 上传草稿、下载复核，最后公开正式 Release
         run: bun run apps/electron/scripts/publish-release.ts release-output "$RELEASE_TAG"
