@@ -17,13 +17,20 @@ export class AgentSendOutboxRecovery {
   private acknowledge(sessionId: string): ReadonlySet<string> {
     // 先确认会话与日志有效；历史读取错误时不得清理或继续发送。
     this.options.outbox.list(sessionId)
+    return this.reconcileValidatedLog(sessionId)
+  }
+
+  private reconcileValidatedLog(sessionId: string): ReadonlySet<string> {
     const ids = this.options.readAcceptedIds(sessionId)
     this.options.outbox.acknowledge(sessionId, ids)
     return ids
   }
 
   list(sessionId: string): AgentSendOutboxEntry[] {
-    this.acknowledge(sessionId)
+    // 打开会话时即使没有草稿也会轮询。先验证日志；空日志没有待核对 ID，
+    // 不再为只读展示同步扫描整个 JSONL。发送和重试仍必须严格验证历史。
+    if (this.options.outbox.list(sessionId).length === 0) return []
+    this.reconcileValidatedLog(sessionId)
     const queued = this.options.queuedIds(sessionId)
     const busy = this.options.isBusy(sessionId)
     return this.options.outbox.list(sessionId).filter((entry) => !queued.has(entry.id) && !(busy && entry.status === 'pending'))

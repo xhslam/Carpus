@@ -8,7 +8,7 @@
  * 会话索引与消息使用独立 JSON/JSONL 文件持久化。
  */
 
-import { readFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, statSync, type WriteStream } from 'node:fs'
+import { readFileSync, appendFileSync, openSync, closeSync, readSync, fstatSync, type Stats, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, statSync, type WriteStream } from 'node:fs'
 import { createInterface } from 'node:readline'
 import { readJsonlSnapshot } from './read-jsonl-snapshot'
 import { writeJsonFileAtomic, writeTextFileAtomic, readJsonFileSafe } from './safe-file'
@@ -261,37 +261,37 @@ function migrateRetiredClaudeRuntime(index: AgentSessionsIndex): boolean {
  * 重度使用后索引可达数 MB（实测 3600 个会话约 6.4MB），单次 JSON.parse 约 11ms。
  * 一轮 Agent 会多次读写索引，累计上百毫秒全部同步阻塞主进程，而键盘事件需要经主进程
  * IPC 转发到 renderer，因此表现为“renderer 内无长任务但输入延迟尖尖”。
- * 用 mtime+size 校验缓存：既避免重复解析，也允许测试与外部直接改写索引文件后被正确感知。
+ * 索引和只读视图共享同一个生命周期。仅凭时间和长度无法识别等长原子替换或配置根切换。
  */
-let indexCache: { data: AgentSessionsIndex; mtimeMs: number; size: number } | null = null
-
-/** 按当前索引文件状态记录缓存；stat 失败时丢弃缓存而不是保留可疑数据。 */
-function cacheIndex(data: AgentSessionsIndex): void {
-  try {
-    const stat = statSync(getAgentSessionsIndexPath())
-    indexCache = { data, mtimeMs: stat.mtimeMs, size: stat.size }
-  } catch {
-    indexCache = null
-  }
+interface SessionIndexCache {
+  path: string
+  stat: Stats
+  data: AgentSessionsIndex
+  all?: AgentSessionMeta[]
+  active?: AgentSessionMeta[]
+  archived?: AgentSessionMeta[]
+  archivedCount?: number
+  lastLookup?: AgentSessionMeta
 }
 
-/**
- * 读取会话索引文件
- */
+let indexCache: SessionIndexCache | undefined
+
+function sameVersion(a: Stats, b: Stats): boolean {
+  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
+    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
+}
+
+function indexStat(path: string): Stats | undefined {
+  try { return statSync(path) } catch { return undefined }
+}
+
 function readIndex(): AgentSessionsIndex {
   const indexPath = getAgentSessionsIndexPath()
-
-  if (indexCache) {
-    try {
-      const stat = statSync(indexPath)
-      if (indexCache.mtimeMs === stat.mtimeMs && indexCache.size === stat.size) {
-        return indexCache.data
-      }
-    } catch {
-      indexCache = null
-    }
+  const before = indexStat(indexPath)
+  if (before && indexCache?.path === indexPath && sameVersion(indexCache.stat, before)) {
+    return indexCache.data
   }
-
+  indexCache = undefined
   const data = readJsonFileSafe<AgentSessionsIndex>(indexPath)
   if (data) {
     const permissionModeMigrated = migrateLegacyPermissionMode(data)
@@ -311,7 +311,9 @@ function readIndex(): AgentSessionsIndex {
         console.log('[Agent 会话] 已将历史 Claude 会话迁移为 Pi transcript-only 会话')
       }
     } else {
-      cacheIndex(data)
+      // 读取途中可能外部替换或触发 .tmp/.bak 恢复，不把旧数据绑定到新版本。
+      const after = indexStat(indexPath)
+      if (before && after && sameVersion(before, after)) indexCache = { path: indexPath, stat: after, data }
     }
     return data
   }
@@ -326,52 +328,65 @@ function readIndex(): AgentSessionsIndex {
  * 写入会话索引文件
  */
 function writeIndex(index: AgentSessionsIndex): void {
+  // 调用方可能已修改缓存对象。先失效，避免写入失败时把未提交内容泄漏到后续读取/写回。
+  indexCache = undefined
   const indexPath = getAgentSessionsIndexPath()
-
   try {
     writeJsonFileAtomic(indexPath, index)
-    cacheIndex(index)
+    const stat = indexStat(indexPath)
+    if (stat) indexCache = { path: indexPath, stat, data: index }
   } catch (error) {
     console.error('[Agent 会话] 写入索引文件失败:', error)
     throw new Error('写入 Agent 会话索引失败')
   }
 }
 
-/** 按最近更新时间排序会话副本，避免修改索引数组本身。 */
-function sortSessionsByUpdatedAtDesc(sessions: AgentSessionMeta[]): AgentSessionMeta[] {
-  return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+function visibleArchive(session: AgentSessionMeta): boolean {
+  return !!session.archived && !session.isDraft
 }
 
-/** 获取所有会话（按 updatedAt 降序） */
+/** 同一版索引的各视图只在被请求时排序一次；不给调用方可重排内部数组的引用。 */
+function listSessionView(view: 'all' | 'active' | 'archived'): AgentSessionMeta[] {
+  const { sessions } = readIndex()
+  const cached = indexCache?.[view]
+  if (cached) return cached.slice()
+  const rows = view === 'all' ? sessions.slice()
+    : sessions.filter(view === 'archived' ? visibleArchive : (session) => !session.archived)
+  rows.sort((a, b) => b.updatedAt - a.updatedAt)
+  if (!indexCache) return rows
+  indexCache[view] = rows
+  return rows.slice()
+}
+
 export function listAgentSessions(): AgentSessionMeta[] {
-  const index = readIndex()
-  return sortSessionsByUpdatedAtDesc(index.sessions)
+  return listSessionView('all')
 }
 
-/** 获取未归档会话，供侧栏 active 视图按需读取。 */
 export function listActiveAgentSessions(): AgentSessionMeta[] {
-  const index = readIndex()
-  return sortSessionsByUpdatedAtDesc(index.sessions.filter((session) => !session.archived))
+  return listSessionView('active')
 }
 
-/** 获取归档会话，只有用户进入归档视图时才调用。 */
 export function listArchivedAgentSessions(): AgentSessionMeta[] {
-  const index = readIndex()
-  return sortSessionsByUpdatedAtDesc(index.sessions.filter((session) => session.archived && !session.isDraft))
+  return listSessionView('archived')
 }
 
-/** 获取归档数量，不把归档会话元数据传到 renderer。 */
+/** 只取数量时不构建归档视图。 */
 export function countArchivedAgentSessions(): number {
-  const index = readIndex()
-  return index.sessions.reduce((count, session) => count + (session.archived && !session.isDraft ? 1 : 0), 0)
+  const { sessions } = readIndex()
+  const count = indexCache?.archived?.length ?? indexCache?.archivedCount
+  if (count !== undefined) return count
+  const total = sessions.reduce((sum, s) => sum + Number(visibleArchive(s)), 0)
+  if (indexCache) indexCache.archivedCount = total
+  return total
 }
 
-/**
- * 获取单个会话的元数据
- */
 export function getAgentSessionMeta(id: string): AgentSessionMeta | undefined {
-  const index = readIndex()
-  return index.sessions.find((s) => s.id === id)
+  const { sessions } = readIndex()
+  // 同一轮命令常反复查询同一会话，避免每次写入后再为全量 ID 建表。
+  if (indexCache?.lastLookup?.id === id) return indexCache.lastLookup
+  const row = sessions.find((s) => s.id === id)
+  if (indexCache) indexCache.lastLookup = row
+  return row
 }
 
 /** 缺少标记的存量会话必须保持升级前的私有 workbench cwd。 */
@@ -508,6 +523,25 @@ export function getAgentSessionMessages(id: string): AgentMessage[] {
 }
 
 /**
+ * 合法 JSONL 最后一行可缺换行。用同一追加文件描述符检查尾字节并一次写入，
+ * 避免把两条合法消息粘成坏行；崩溃留下的残行也只隔离、不删除或修饰。
+ */
+function appendJsonl(path: string, payload: string): void {
+  const fd = openSync(path, 'a+')
+  try {
+    const { size } = fstatSync(fd)
+    if (size > 0) {
+      const tail = Buffer.allocUnsafe(1)
+      if (readSync(fd, tail, 0, 1, size - 1) !== 1) throw new Error('读取会话末尾失败，已暂停写入')
+      if (tail[0] !== 0x0a) payload = '\n' + payload
+    }
+    appendFileSync(fd, payload, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+/**
  * 追加一条消息到会话的 JSONL 文件
  */
 export function appendAgentMessage(id: string, message: AgentMessage): void {
@@ -518,7 +552,7 @@ export function appendAgentMessage(id: string, message: AgentMessage): void {
 
   try {
     const line = JSON.stringify(message) + '\n'
-    appendFileSync(filePath, line, 'utf-8')
+    appendJsonl(filePath, line)
 
     // 追加消息时更新 updatedAt，若已归档则自动恢复活跃
     const index = readIndex()
@@ -562,7 +596,7 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
     for (const message of messages) {
       payload += serializeSDKMessageForStorage(message) + '\n'
     }
-    appendFileSync(filePath, payload, 'utf-8')
+    appendJsonl(filePath, payload)
   } catch (error) {
     console.error(`[Agent 会话] 追加 SDKMessage 失败 (${id}):`, error)
     throw new Error('追加 SDKMessage 失败')
@@ -1341,12 +1375,10 @@ export function cleanupStaleAttachedPaths(): number {
 export async function searchAgentSessionMessages(query: string): Promise<AgentMessageSearchResult[]> {
   if (!query || query.length < 2) return []
 
-  const index = readIndex()
   const results: AgentMessageSearchResult[] = []
   let matchedSessionCount = 0
 
-  const sortedSessions = [...index.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
-  for (const session of sortedSessions) {
+  for (const session of listAgentSessions()) {
     if (matchedSessionCount >= MAX_SEARCH_SESSIONS) break
 
     const filePath = getAgentSessionMessagesPath(session.id)
@@ -1596,9 +1628,8 @@ export async function searchAgentSessionReferences(input: AgentSessionReferenceS
     listAgentWorkspaces().map((workspace) => [workspace.id, workspace]),
   )
 
-  const candidates = listAgentSessions()
+  const candidates = listActiveAgentSessions()
     .filter((session) => !workspaceId || session.workspaceId === workspaceId)
-    .filter((session) => !session.archived)
     .filter((session) => session.id !== input?.excludeSessionId)
 
   const results: AgentSessionReferenceSearchResult[] = []
