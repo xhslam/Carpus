@@ -20,6 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -34,7 +35,7 @@ jobs:
         run: |
           set -euo pipefail
           git diff --exit-code a51a12802a02ecc763b3f3358a8a4575af65f465 HEAD -- apps packages bun.lock package.json
-          git -c core.autocrlf=false apply --cached --binary ".github/acceptance/carpus-editions/$EDITION.patch"
+          git show "HEAD:.github/acceptance/carpus-editions/$EDITION.patch" | git -c core.autocrlf=false apply --cached --binary -
           git -c core.autocrlf=false checkout-index -a -f
           git diff --cached --check
           git write-tree
