@@ -108,6 +108,7 @@ const { randomUUID, createHash } = require('node:crypto')
   for(let i=1;i<=3;i++){
     const nonce=randomUUID().slice(0,8), project=path.join(root,'pty-'+nonce)
     await fs.mkdir(project)
+    await fs.writeFile(path.join(project,'burst.cmd'), '@echo off\r\nfor /L %%i in (1,1,24000) do @echo CPB_%%i_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\necho CPB_DONE_'+nonce+'\r\n')
     await fs.writeFile(path.join(project,'fixture.cmd'), '@echo off\r\nfor /L %%i in (1,1,64) do @echo CARPUS_RECORD_%%i\r\necho CARPUS_DONE_'+nonce+'\r\n')
     for(const [name,dir] of [['profile',profile],['store',homeStore]]){
       try{await fs.rename(dir,dir+'-perf-'+nonce)}catch(e){if(e.code!=='ENOENT')throw e}
@@ -138,7 +139,8 @@ const { randomUUID, createHash } = require('node:crypto')
       await activate(t,`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Code'||e.getAttribute('title')==='Code'||e.getAttribute('aria-label')==='Code')`)
       await activate(t,"document.querySelector('.terminal-focus__empty button')")
       await activate(t,"document.querySelector('.terminal-project__recent')")
-      const pty=await until('real PTY backend',()=>pageEval(t,"window.electronAPI.terminalWorkbench.list().then(list=>list.find(x=>x.backend==='pty'&&x.status==='running'))"))
+      const pty=await until('real PTY backend',()=>pageEval(t,"window.electronAPI.terminalWorkbench.list().then(list=>list.find(x=>x.backend==='pty'&&!!x.ptyPackage))"))
+      sample.ptyBackend=pty.ptyPackage
       await until('native xterm widget',()=>pageEval(t,"!!document.querySelector('.xterm-helper-textarea')"))
       await pageEval(t,`(()=>{window.__carPerfChunks=[];window.__carPerfExits=[]; const api=window.electronAPI.terminalWorkbench; api.onData(e=>window.__carPerfChunks.push(e));api.onExit(e=>window.__carPerfExits.push(e));return true})()`)
       const begin=performance.now()
@@ -148,6 +150,15 @@ const { randomUUID, createHash } = require('node:crypto')
       const observed=[...text.matchAll(/CARPUS_RECORD_(\d+)/g)].map(x=>Number(x[1]))
       a.deepEqual(observed,Array.from({length:64},(_,j)=>j+1))
       await screenshot(t,'terminal-'+i+'.png')
+      await pageEval(t,"window.__carPerfChunks=[]")
+      const burst=performance.now()
+      await pageEval(t,`window.electronAPI.terminalWorkbench.write(${JSON.stringify(pty.id)},'burst.cmd\\r')`)
+      const lastMarker=JSON.stringify('CPB_DONE_'+nonce)
+      const burstData=await until('native PTY burst tail',()=>pageEval(t,`(()=>{const rows=window.__carPerfChunks.filter(x=>x.sessionId===${JSON.stringify(pty.id)});if(!rows.slice(-12).map(x=>x.data).join('').includes(${lastMarker}))return null;const stream=rows.map(x=>x.data).join(''); const ids=[...stream.matchAll(/CPB_(\\d+)_xxxxxxxx/g)].map(x=>Number(x[1]));return {length:stream.length,ids}})()`),65000)
+      sample.ptyBurstMs=performance.now()-burst
+      sample.ptyBurstLength=burstData.length
+      a.ok(burstData.length>1024*1024)
+      a.deepEqual(burstData.ids,Array.from({length:24000},(_,j)=>j+1),'native terminal output dropped or reordered records')
       await pageEval(t,`window.electronAPI.terminalWorkbench.write(${JSON.stringify(pty.id)},'exit 9\\r')`)
       const exit=await until('native terminal exit',()=>pageEval(t,`window.__carPerfExits.find(x=>x.sessionId===${JSON.stringify(pty.id)})`))
       a.equal(exit.exitCode,9)
