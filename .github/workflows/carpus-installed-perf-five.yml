@@ -1,0 +1,117 @@
+name: Carpus five same-runner installed comparisons
+on:
+  push:
+    branches: [verify/carpus-installed-perf-five]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    name: Windows edition ${{ matrix.edition }}
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [A, B, C, D, E]
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Pin and apply an independent candidate
+        shell: bash
+        env:
+          EDITION: ${{ matrix.edition }}
+        run: |
+          set -euo pipefail
+          git diff --exit-code a51a12802a02ecc763b3f3358a8a4575af65f465 HEAD -- apps packages bun.lock package.json
+          git -c core.autocrlf=false apply --cached --binary ".github/acceptance/carpus-editions/$EDITION.patch"
+          git -c core.autocrlf=false checkout-index -a -f
+          git diff --cached --check
+          git write-tree
+      - name: Cache fixed package download inputs
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            apps/electron/resources/officecli
+          key: perf-win-carpus-v345-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Prepare the fixed design bundle
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the verified design bundle if upstream is unavailable
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - run: bun run typecheck
+      - run: bun run electron:build
+      - name: Build local Velopack package only
+        working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+          bun run pack:win
+      - name: Install and identify the exact stock and candidate packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expected = '854498bb05c5084051ae313f4c7d1a6e487eae2f0f539b5b9221d0511ef5c539'
+          $stock = Join-Path $env:RUNNER_TEMP 'Carpus-0.19.345-win-x64.exe'
+          curl.exe -fsSL --retry 2 'https://github.com/xhslam/Carpus/releases/download/v0.19.345/Carpus-0.19.345-win-x64.exe' -o $stock
+          if ($LASTEXITCODE -ne 0 -or (Get-FileHash $stock -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Exact stock EXE checksum failed' }
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Use a disposable clean Windows runner only' }
+          $p1 = Start-Process $stock -ArgumentList '--silent' -Wait -PassThru
+          if ($p1.ExitCode -ne 0 -or !(Test-Path "$root/current/Carpus.exe")) { throw 'Stock install failed' }
+          $saved = $root + '-perf-baseline'
+          Move-Item -LiteralPath $root -Destination $saved
+          $binary = (Resolve-Path 'apps/electron/out/Carpus-0.19.345-win-x64.exe').Path
+          $candidate = Start-Process $binary -ArgumentList '--silent' -Wait -PassThru
+          if ($candidate.ExitCode -ne 0 -or !(Test-Path "$root/current/Carpus.exe")) { throw 'Candidate install failed' }
+          $buildAsar = (Resolve-Path 'apps/electron/out/win-unpacked/resources/app.asar').Path
+          $candidateHash = (Get-FileHash "$root/current/resources/app.asar" -Algorithm SHA256).Hash
+          if ($candidateHash -ne (Get-FileHash $buildAsar -Algorithm SHA256).Hash) { throw 'Installed app is not the exact built candidate' }
+          if ($candidateHash -eq (Get-FileHash "$saved/current/resources/app.asar" -Algorithm SHA256).Hash) { throw 'Stock and candidate ASARs unexpectedly match' }
+          "CARPUS_baseline_EXE=$saved/current/Carpus.exe" >> $env:GITHUB_ENV
+          "CARPUS_baseline_INSTALLER=$stock" >> $env:GITHUB_ENV
+          "CARPUS_candidate_EXE=$root/current/Carpus.exe" >> $env:GITHUB_ENV
+          "CARPUS_candidate_INSTALLER=$binary" >> $env:GITHUB_ENV
+      - name: Interleave app launches with isolated profiles on this same runner
+        shell: pwsh
+        run: |
+          $failed = $false
+          foreach ($i in 1..3) {
+            $order = if ($i % 2) { @('baseline','candidate') } else { @('candidate','baseline') }
+            foreach ($kind in $order) {
+              $exe = [Environment]::GetEnvironmentVariable("CARPUS_${kind}_EXE")
+              $installer = [Environment]::GetEnvironmentVariable("CARPUS_${kind}_INSTALLER")
+              node .github/acceptance/carpus-five-installed.cjs $kind $exe $installer "evidence/$kind/round-$i" $i
+              if ($LASTEXITCODE -ne 0) { $failed = $true }
+            }
+          }
+          if ($failed) { throw 'One or more installed-product trials failed; inspect evidence' }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-paired-edition-${{ matrix.edition }}
+          path: evidence/
+          retention-days: 14

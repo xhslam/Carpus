@@ -1,0 +1,766 @@
+diff --git a/apps/electron/src/main/application.ts b/apps/electron/src/main/application.ts
+index 4ed615c..9065890 100644
+--- a/apps/electron/src/main/application.ts
++++ b/apps/electron/src/main/application.ts
+@@ -25,7 +25,7 @@ process.stderr?.on?.('error', (err: NodeJS.ErrnoException) => {
+ 
+ // 清理本地环境中的 ANTHROPIC_* 变量，防止干扰应用的认证流程
+ // Electron 桌面应用通过渠道系统管理 API Key，不应受终端环境变量影响
+-// 注意：此操作必须在 initializeRuntime()（loadShellEnv）之前执行
++// 注意：此操作必须在 initializeDesktopRuntime()（loadShellEnv）之前执行
+ for (const key of Object.keys(process.env)) {
+   if (key.startsWith('ANTHROPIC_')) {
+     delete process.env[key]
+@@ -35,7 +35,7 @@ for (const key of Object.keys(process.env)) {
+ import { createApplicationMenu } from './menu'
+ import { registerIpcHandlers } from './ipc'
+ import { createTray, destroyTray, getTray, setTrayFlash } from './tray'
+-import { initializeRuntime } from './lib/runtime-init'
++import { initializeDesktopRuntime } from './lib/runtime-init'
+ import { seedDefaultSkills } from './lib/config-paths'
+ import { upgradeDefaultSkillsInWorkspaces } from './lib/agent-workspace-manager'
+ import { hasActiveAgentSessions, stopAllAgents } from './lib/agent-service'
+@@ -652,9 +652,8 @@ async function bootstrap(): Promise<void> {
+   // 协议只接受主进程签发的 opaque token，不解析 renderer 提供的绝对路径。
+   protocol.handle('carpus-file', handleCarpusFileRequest)
+ 
+-  // 初始化运行时环境。Node.js 仅由 npx / npm 型 MCP 在实际连接时使用，
+-  // 或由用户从设置手动检测；启动时不应将其作为 Agent 的前置要求。
+-  await safeAwait('initializeRuntime', () => initializeRuntime({ skipNodeDetection: true }))
++  // 只等待 PATH 就绪。设置页和 Windows Agent 按需等待各自检测结果，不阻塞首窗。
++  await safeAwait('initializeRuntime', initializeDesktopRuntime)
+ 
+   // 同步默认 Skills 模板到 ~/.carpus/default-skills/
+   safeRun('seedDefaultSkills', seedDefaultSkills)
+diff --git a/apps/electron/src/main/lib/agent-orchestrator.ts b/apps/electron/src/main/lib/agent-orchestrator.ts
+index b10ee95..221d2ce 100644
+--- a/apps/electron/src/main/lib/agent-orchestrator.ts
++++ b/apps/electron/src/main/lib/agent-orchestrator.ts
+@@ -62,7 +62,7 @@ import { getAgentWorkspace, getProjectFilesPath, getWorkspaceMcpConfig, getWorks
+ import { getLocalProjectRootStatus } from './project-root-health'
+ import { getMcpApiKeyEnvironment, getMcpOAuthHeaders } from './mcp-oauth-service'
+ import { getAgentWorkspacePath, getAgentSessionWorkspacePath, getSdkConfigDir, getWorkspaceSkillsDir, getMemoryDir } from './config-paths'
+-import { getRuntimeStatus } from './runtime-init'
++import { getAgentRuntimeStatus } from './runtime-init'
+ import { getSettings } from './settings-service'
+ import { buildSystemPrompt, buildDynamicContext } from './agent-prompt-builder'
+ import { resolveProjectInstructions } from './project-instruction-resolver'
+@@ -974,10 +974,16 @@ export class AgentOrchestrator {
+     }
+ 
+     // 3. 构建 Pi runtime 环境（代理与 Windows shell 配置）。
+-    const proxyUrl = await getEffectiveProxyUrl()
++    const [proxyUrl, runtimeStatus] = await Promise.all([getEffectiveProxyUrl(), getAgentRuntimeStatus()])
++    // 首次 Shell 探测可能尚未完成；停止或删除已生效时，不再创建会话资源。
++    if (isAgentSessionDeleting(sessionId) || this.activeSessions.get(sessionId) !== runGeneration) {
++      const stoppedByUser = this.consumeStoppedByUser(sessionId, runGeneration)
++      completeRun(getAgentSessionMessages(sessionId), { stoppedByUser, startedAt: streamStartedAt })
++      return
++    }
+     const runtimeEnv = buildAgentRuntimeEnv({
+       proxyUrl,
+-      runtimeStatus: getRuntimeStatus(),
++      runtimeStatus,
+       windowsShellPreference: appSettings.windowsShellPreference,
+     })
+ 
+diff --git a/apps/electron/src/main/lib/agent-runtime-env.ts b/apps/electron/src/main/lib/agent-runtime-env.ts
+index 3c886e1..681f96e 100644
+--- a/apps/electron/src/main/lib/agent-runtime-env.ts
++++ b/apps/electron/src/main/lib/agent-runtime-env.ts
+@@ -16,7 +16,7 @@ export interface AgentRuntimeEnv {
+ 
+ export interface BuildAgentRuntimeEnvOptions {
+   proxyUrl?: string
+-  runtimeStatus?: RuntimeStatus | null
++  runtimeStatus?: Pick<RuntimeStatus, 'shell'> | null
+   windowsShellPreference?: WindowsShellPreference
+   bundledCliPath?: string
+   processEnv?: NodeJS.ProcessEnv
+@@ -117,7 +117,7 @@ function getWslCommandPath(
+ }
+ 
+ function collectWindowsShellEnv(
+-  runtimeStatus: RuntimeStatus | null | undefined,
++  runtimeStatus: BuildAgentRuntimeEnvOptions['runtimeStatus'],
+   preference: WindowsShellPreference | undefined,
+   processEnv: NodeJS.ProcessEnv,
+   pathExists: (path: string) => boolean,
+diff --git a/apps/electron/src/main/lib/async-command.ts b/apps/electron/src/main/lib/async-command.ts
+index 53a4cc2..db865b3 100644
+--- a/apps/electron/src/main/lib/async-command.ts
++++ b/apps/electron/src/main/lib/async-command.ts
+@@ -1,3 +1,4 @@
++import { access } from 'node:fs/promises'
+ import { execFile } from 'node:child_process'
+ import type { ExecFileOptions } from 'node:child_process'
+ 
+@@ -37,3 +38,17 @@ export function execFileAsync(
+     })
+   })
+ }
++
++/** where 可能输出多个 CRLF 行；保持 PATH 首项优先，不能把回车当作文件名的一部分。 */
++export async function findRuntimeExecutable(name: 'bun' | 'git' | 'node'): Promise<string | null> {
++  try {
++    const tool = process.platform === 'win32' ? 'where' : 'which'
++    const { stdout } = await execFileAsync(tool, [name], { encoding: 'utf-8', timeout: 5000 })
++    const first = stdout.toString().trim().split(/\r?\n/, 1)[0]
++    if (!first) return null
++    await access(first)
++    return first
++  } catch {
++    return null
++  }
++}
+diff --git a/apps/electron/src/main/lib/bun-finder.ts b/apps/electron/src/main/lib/bun-finder.ts
+index eb8b9ae..877c12f 100644
+--- a/apps/electron/src/main/lib/bun-finder.ts
++++ b/apps/electron/src/main/lib/bun-finder.ts
+@@ -14,7 +14,7 @@
+ 
+ import { existsSync } from 'fs'
+ import { join, dirname } from 'path'
+-import { execSync, spawnSync } from 'child_process'
++import { execFileAsync, findRuntimeExecutable } from './async-command'
+ import { app } from 'electron'
+ import type { BunRuntimeStatus, PlatformArch } from '@carpus/shared'
+ 
+@@ -108,61 +108,21 @@ export function getVendorBunPath(): string | null {
+   return null
+ }
+ 
+-/**
+- * 从系统 PATH 查找 Bun
+- *
+- * @returns Bun 二进制路径，如果未找到返回 null
+- */
+-export function getSystemBunPath(): string | null {
+-  try {
+-    // 使用 which/where 命令查找 bun
+-    const command = process.platform === 'win32' ? 'where bun' : 'which bun'
+-
+-    const result = execSync(command, {
+-      encoding: 'utf-8',
+-      stdio: ['pipe', 'pipe', 'pipe'],
+-      timeout: 5000,
+-    })
+-
+-    const bunPath = result.trim().split('\n')[0]
+-
+-    if (bunPath && existsSync(bunPath)) {
+-      return bunPath
+-    }
+-  } catch {
+-    // 命令执行失败，Bun 未安装
+-  }
+-
+-  return null
++/** 仅用于状态展示，不得阻塞主进程。 */
++export function getSystemBunPath(): Promise<string | null> {
++  return findRuntimeExecutable('bun')
+ }
+ 
+-/**
+- * 验证 Bun 可执行文件
+- *
+- * @param bunPath - Bun 二进制路径
+- * @returns 版本号，如果无效返回 null
+- */
+-export function validateBunExecutable(bunPath: string): string | null {
+-  if (!existsSync(bunPath)) {
+-    return null
+-  }
+-
++export async function validateBunExecutable(bunPath: string): Promise<string | null> {
+   try {
+-    // 使用 spawnSync 执行，更可靠
+-    const result = spawnSync(bunPath, ['--version'], {
++    const { stdout } = await execFileAsync(bunPath, ['--version'], {
+       encoding: 'utf-8',
+       timeout: 5000,
+-      stdio: ['pipe', 'pipe', 'pipe'],
+     })
+-
+-    if (result.status === 0 && result.stdout) {
+-      return result.stdout.trim()
+-    }
++    return stdout.toString().trim() || null
+   } catch {
+-    // 执行失败
++    return null
+   }
+-
+-  return null
+ }
+ 
+ /**
+@@ -182,7 +142,7 @@ export async function detectBunRuntime(): Promise<BunRuntimeStatus> {
+   console.log('[Bun 检测] 开始检测 Bun 运行时（可选组件）...')
+ 
+   const candidates: Array<{
+-    getPath: () => string | null
++    getPath: () => string | null | Promise<string | null>
+     source: 'bundled' | 'system' | 'vendor'
+   }> = [
+     { getPath: getBundledBunPath, source: 'bundled' },
+@@ -191,10 +151,10 @@ export async function detectBunRuntime(): Promise<BunRuntimeStatus> {
+   ]
+ 
+   for (const { getPath, source } of candidates) {
+-    const bunPath = getPath()
++    const bunPath = await getPath()
+     if (!bunPath) continue
+ 
+-    const version = validateBunExecutable(bunPath)
++    const version = await validateBunExecutable(bunPath)
+     if (!version) {
+       console.warn(`[Bun 检测] ${source} 位置的 Bun 无法执行: ${bunPath}`)
+       continue
+diff --git a/apps/electron/src/main/lib/git-detector.ts b/apps/electron/src/main/lib/git-detector.ts
+index dc01bbc..e168c0f 100644
+--- a/apps/electron/src/main/lib/git-detector.ts
++++ b/apps/electron/src/main/lib/git-detector.ts
+@@ -4,28 +4,15 @@
+  * 负责检测系统中 Git 的可用性和获取 Git 仓库状态
+  */
+ 
+-import { execFileAsync } from './async-command'
++import { execFileAsync, findRuntimeExecutable } from './async-command'
+ import { existsSync } from 'fs'
+ import { join } from 'path'
+ import type { GitRuntimeStatus, GitRepoStatus } from '@carpus/shared'
+ import { getGitForWindowsInstallPath } from './windows-env'
+ 
+ async function findGitPath(): Promise<string | null> {
+-  try {
+-    const command = process.platform === 'win32' ? 'where' : 'which'
+-    const { stdout } = await execFileAsync(command, ['git'], {
+-      encoding: 'utf-8',
+-      timeout: 5000,
+-    })
+-    const result = typeof stdout === 'string' ? stdout : stdout.toString('utf-8')
+-    const gitPath = result.trim().split('\n')[0]
+-
+-    if (gitPath && existsSync(gitPath)) {
+-      return gitPath
+-    }
+-  } catch {
+-    // Git 未安装
+-  }
++  const gitPath = await findRuntimeExecutable('git')
++  if (gitPath) return gitPath
+ 
+   if (process.platform === 'win32') {
+     const commonPaths: string[] = []
+diff --git a/apps/electron/src/main/lib/node-detector.ts b/apps/electron/src/main/lib/node-detector.ts
+index 135e200..c2d1067 100644
+--- a/apps/electron/src/main/lib/node-detector.ts
++++ b/apps/electron/src/main/lib/node-detector.ts
+@@ -4,22 +4,15 @@
+  * 负责检测系统中 Node.js 的可用性和版本信息
+  */
+ 
+-import { execFileAsync } from './async-command'
++import { execFileAsync, findRuntimeExecutable } from './async-command'
+ import { existsSync } from 'fs'
+ import { join } from 'path'
+ import type { NodeRuntimeStatus } from '@carpus/shared'
+ import { getNodeInstallPathFromRegistry } from './windows-env'
+ 
+ async function findNodePath(): Promise<string | null> {
+-  try {
+-    const command = process.platform === 'win32' ? 'where' : 'which'
+-    const { stdout } = await execFileAsync(command, ['node'], { encoding: 'utf-8', timeout: 5000 })
+-    const result = typeof stdout === 'string' ? stdout : stdout.toString('utf-8')
+-    const nodePath = result.trim().split('\n')[0]
+-    if (nodePath && existsSync(nodePath)) return nodePath
+-  } catch {
+-    // Node.js 未安装
+-  }
++  const nodePath = await findRuntimeExecutable('node')
++  if (nodePath) return nodePath
+ 
+   if (process.platform === 'win32') {
+     const commonPaths: string[] = []
+diff --git a/apps/electron/src/main/lib/runtime-init.test.ts b/apps/electron/src/main/lib/runtime-init.test.ts
+new file mode 100644
+index 0000000..d5bed25
+--- /dev/null
++++ b/apps/electron/src/main/lib/runtime-init.test.ts
+@@ -0,0 +1,187 @@
++import { expect, test } from 'bun:test'
++
++// 子进程隔离平台和模块替身，避免污染同一轮的其他启动、会话与终端测试。
++async function isolated(source: string): Promise<void> {
++  const child = Bun.spawn([process.execPath, '-e', `
++    import assert from 'node:assert/strict'
++    import { mock, spyOn } from 'bun:test'
++    ${source}
++  `], { cwd: import.meta.dir, stdout: 'pipe', stderr: 'pipe' })
++  const [out, err, status] = await Promise.all([
++    new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited,
++  ])
++  expect(status, out + err).toBe(0)
++}
++
++const mocks = `
++  const tick = () => new Promise(resolve => setImmediate(() => setImmediate(resolve)))
++  let gates, calls
++  function reset() {
++    gates = Object.fromEntries(['env', 'node', 'bun', 'git', 'bash', 'wsl'].map(key => [key, Promise.withResolvers()]))
++    calls = []
++  }
++  const probe = key => () => {
++    calls.push(key)
++    return gates[key].promise
++  }
++  mock.module('./shell-env', () => ({ loadShellEnv: probe('env') }))
++  mock.module('./node-detector', () => ({ detectNodeRuntime: probe('node') }))
++  mock.module('./bun-finder', () => ({ detectBunRuntime: probe('bun') }))
++  mock.module('./git-detector', () => ({ detectGitRuntime: probe('git'), getGitRepoStatus: () => {} }))
++  mock.module('./git-bash-detector', () => ({ detectGitBash: probe('bash') }))
++  mock.module('./wsl-detector', () => ({ detectWsl: probe('wsl') }))
++  const api = await import('./runtime-init')
++  const platform = value => Object.defineProperty(process, 'platform', { configurable: true, value })
++  platform('win32')
++`
++
++test('Given 四种探测任意完成顺序 When 首窗、Agent、设置同时请求 Then 只等待依赖且每种只调用一次', async () => {
++  await isolated(mocks + `
++    function permutations(xs) {
++      return xs.length ? xs.flatMap(x => permutations(xs.filter(y => y !== x)).map(rest => [x, ...rest])) : [[]]
++    }
++    assert.equal(await api.getRuntimeStatus(), null)
++    for (const order of permutations(['git', 'bun', 'bash', 'wsl'])) {
++      reset()
++      let desktop = false, agent, settings
++      const start = api.initializeDesktopRuntime().then(() => desktop = true)
++      const run = api.getAgentRuntimeStatus().then(value => agent = value)
++      const reads = Promise.all([api.getRuntimeStatus(), api.getRuntimeStatus()]).then(values => settings = values)
++      await tick()
++      assert.equal(desktop, false)
++      assert.deepEqual(calls, ['env'])
++      gates.env.resolve({ success: true })
++      await tick()
++      assert.equal(desktop, true)
++      assert.equal(agent, undefined)
++      assert.equal(settings, undefined)
++      assert.deepEqual(calls.slice().sort(), ['bash', 'bun', 'env', 'git', 'wsl'])
++      const finished = new Set()
++      for (const name of order) {
++        gates[name].resolve({ available: true, path: name })
++        finished.add(name)
++        await tick()
++        assert.equal(!!agent, finished.has('bash') && finished.has('wsl'))
++        assert.equal(!!settings, finished.size === order.length)
++        assert.equal(api.isRuntimeInitialized(), !!settings)
++      }
++      await Promise.all([start, run, reads])
++      assert.equal(agent.shell.recommended, 'git-bash')
++      assert.equal(settings[0].shell, agent.shell)
++      assert.equal(settings[0], settings[1])
++      assert.equal(settings[0].node.available, false)
++      assert.equal(settings[0].envLoaded, true)
++      assert.equal(calls.length, 5)
++    }
++  `)
++})
++
++test('Given 重检与启动交错 When 旧结果迟到或探测失败 Then 重检结果不丢失且不会错误阻塞 Agent', async () => {
++  await isolated(mocks + `
++    for (const oldFirst of [true, false]) {
++      reset()
++      gates.env.resolve({ success: true })
++      await api.initializeDesktopRuntime()
++      await tick()
++      const old = gates
++      const oldRead = api.getRuntimeStatus()
++      reset()
++      const fresh = api.reinitializeRuntime({ skipEnvLoad: true, skipShellDetection: true })
++      await tick()
++      assert.deepEqual(calls.slice().sort(), ['bun', 'git', 'node'])
++      const finishOld = async () => {
++        for (const gate of Object.values(old)) gate.resolve({ available: false })
++        await tick()
++      }
++      if (oldFirst) {
++        await finishOld()
++        assert.equal(api.isRuntimeInitialized(), false)
++      }
++      for (const gate of Object.values(gates)) gate.resolve({ available: true })
++      const result = await fresh
++      if (!oldFirst) await finishOld()
++      assert.equal(result.node.available, true)
++      assert.equal(result.envLoaded, false)
++      assert.equal(result.shell, undefined)
++      assert.equal(await oldRead, result)
++      assert.equal(await api.getRuntimeStatus(), result)
++      assert.equal(api.isRuntimeInitialized(), true)
++    }
++    reset()
++    gates.env.reject(new Error('login'))
++    await api.initializeDesktopRuntime()
++    await tick()
++    gates.wsl.resolve({ available: false })
++    gates.bash.reject(new Error('bash'))
++    gates.bun.reject(new Error('bun'))
++    gates.git.resolve({ available: true })
++    await tick()
++    assert.equal((await api.getAgentRuntimeStatus()).shell, undefined)
++    assert.equal(await api.getRuntimeStatus(), null)
++    assert.equal(api.isRuntimeInitialized(), false)
++    for (const os of ['linux', 'darwin']) {
++      platform(os)
++      reset()
++      gates.env.resolve({ success: true })
++      await api.initializeDesktopRuntime()
++      await tick()
++      assert.equal(await api.getAgentRuntimeStatus(), null)
++      assert.deepEqual(calls.slice().sort(), ['bun', 'env', 'git'])
++      gates.bun.resolve({ available: false })
++      gates.git.resolve({ available: true })
++      assert.equal((await api.getRuntimeStatus()).git.available, true)
++    }
++  `)
++})
++
++test('Given PATH 含多个工具位置 When where 或 which 返回 LF/CRLF Then 异步查找保持首项优先', async () => {
++  await isolated(String.raw`
++    let output, invocations = []
++    import * as childProcess from 'node:child_process'
++    spyOn(childProcess, 'execFile').mockImplementation((file, args, options, done) => {
++      invocations.push([file, ...args, options.windowsHide, options.timeout])
++      setImmediate(() => done(null, output, ''))
++    })
++    const { findRuntimeExecutable } = await import('./async-command')
++    for (const os of ['win32', 'linux', 'darwin']) {
++      Object.defineProperty(process, 'platform', { configurable: true, value: os })
++      for (const tool of ['bun', 'node', 'git']) {
++        for (const end of ['\n', '\r\n']) {
++          for (const count of [1, 2, 9]) {
++            output = process.execPath + end + ('ignored' + end).repeat(count - 1)
++            assert.equal(await findRuntimeExecutable(tool), process.execPath)
++            assert.deepEqual(invocations.pop(), [os === 'win32' ? 'where' : 'which', tool, true, 5000])
++          }
++        }
++      }
++    }
++    output = ''
++    assert.equal(await findRuntimeExecutable('bun'), null)
++  `)
++})
++
++test.skipIf(process.platform === 'win32')('Given 登录探测和 Bun 路径含空格 When 子进程尚未返回 Then 事件循环可继续且不引入 Shell 噪音', async () => {
++  await isolated(String.raw`
++    import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
++    import { join } from 'node:path'
++    import { tmpdir } from 'node:os'
++    mock.module('electron', () => ({ app: { isPackaged: false } }))
++    const { getShellEnv } = await import('./shell-env')
++    const { validateBunExecutable } = await import('./bun-finder')
++    const temp = mkdtempSync(join(tmpdir(), 'carpus probe '))
++    try {
++      const exe = join(temp, 'test command')
++      writeFileSync(exe, '#!/bin/sh\n/bin/sleep 0.08\nif [ "$1" = "--version" ]; then echo "1.2.3"; exit 0; fi\n[ "$1 $2 $3" = "-l -i -c" ] || exit 1\nread line && exit 1\necho "IGNORE=1"\necho __CARPUS_ENV_START__\necho "ONE=a=b"\necho "ELECTRON_RUN_AS_NODE=1"\n', { mode: 0o700 })
++      for (const probe of [getShellEnv, validateBunExecutable]) {
++        let yielded = false
++        setTimeout(() => yielded = true, 0)
++        const result = await probe(exe)
++        assert.equal(yielded, true)
++        if (probe === getShellEnv) assert.deepEqual(result, { ONE: 'a=b' })
++        else assert.equal(result, '1.2.3')
++      }
++    } finally {
++      rmSync(temp, { recursive: true, force: true })
++    }
++  `)
++})
+diff --git a/apps/electron/src/main/lib/runtime-init.ts b/apps/electron/src/main/lib/runtime-init.ts
+index 9674487..4fce95b 100644
+--- a/apps/electron/src/main/lib/runtime-init.ts
++++ b/apps/electron/src/main/lib/runtime-init.ts
+@@ -9,170 +9,110 @@
+  * 5. Shell 环境检测（Windows - Git Bash / WSL）
+  */
+ 
++import { setImmediate as nextTurn } from 'node:timers/promises'
+ import type { RuntimeStatus, RuntimeInitOptions, ShellEnvironmentStatus } from '@carpus/shared'
+ import { loadShellEnv } from './shell-env'
+ import { detectNodeRuntime } from './node-detector'
+ import { detectBunRuntime } from './bun-finder'
+-import { detectGitRuntime, getGitRepoStatus } from './git-detector'
++import { detectGitRuntime } from './git-detector'
+ import { detectGitBash } from './git-bash-detector'
+ import { detectWsl } from './wsl-detector'
+ import { selectWindowsShell } from './windows-shell-selection'
+ 
+-/** 运行时状态缓存 */
+-let runtimeStatusCache: RuntimeStatus | null = null
++interface RuntimeChecks {
++  environment: Promise<boolean>
++  shell: Promise<ShellEnvironmentStatus | undefined>
++  status: Promise<RuntimeStatus>
++}
+ 
+-/** 初始化标志 */
++let current: RuntimeChecks | undefined
+ let isInitialized = false
+ 
+-/**
+- * 初始化运行时环境
+- *
+- * 按顺序执行：
+- * 1. loadShellEnv() - 加载 Shell 环境（仅 macOS 打包环境）
+- * 2. detectNodeRuntime() - 检测 Node.js 运行时
+- * 3. detectBunRuntime() - 检测 Bun 运行时
+- * 4. detectGitRuntime() - 检测 Git 运行时
+- * 5. detectShellEnvironment() - 检测 Shell 环境（仅 Windows）
+- *
+- * @param options - 初始化选项
+- * @returns 运行时状态
+- */
+-export async function initializeRuntime(options: RuntimeInitOptions = {}): Promise<RuntimeStatus> {
+-  const startTime = Date.now()
+-  console.log('[运行时初始化] 开始初始化运行时环境...')
+-
+-  // 1. 加载 Shell 环境
+-  let envLoaded = false
+-
+-  if (!options.skipEnvLoad) {
+-    try {
+-      const shellEnvResult = await loadShellEnv()
+-      envLoaded = shellEnvResult.success
+-    } catch (error) {
+-      console.error('[运行时初始化] Shell 环境加载失败:', error)
+-      envLoaded = false
+-    }
++async function prepareEnvironment(options: RuntimeInitOptions): Promise<boolean> {
++  if (options.skipEnvLoad) return false
++  try {
++    return (await loadShellEnv()).success
++  } catch (error) {
++    console.error('[运行时初始化] Shell 环境加载失败:', error)
++    return false
+   }
++}
+ 
+-  // 2. 检测 Node.js 运行时
+-  const nodeStatus = options.skipNodeDetection
+-    ? {
+-        available: false,
+-        path: null,
+-        version: null,
+-        error: '已跳过 Node.js 检测',
+-      }
+-    : await detectNodeRuntime()
+-
+-  // 3. 检测 Bun 运行时
+-  const bunStatus = options.skipBunDetection
+-    ? {
+-        available: false,
+-        path: null,
+-        version: null,
+-        source: null,
+-        error: '已跳过 Bun 检测',
+-      }
+-    : await detectBunRuntime()
+-
+-  // 4. 检测 Git 运行时
+-  const gitStatus = options.skipGitDetection
+-    ? {
+-        available: false,
+-        version: null,
+-        path: null,
+-        error: '已跳过 Git 检测',
+-      }
+-    : await detectGitRuntime()
+-
+-  // 5. 检测 Shell 环境（仅 Windows 平台）
+-  let shellEnvironmentStatus: ShellEnvironmentStatus | undefined
+-
+-  if (process.platform === 'win32' && !options.skipShellDetection) {
+-    try {
+-      const [gitBashStatus, wslStatus] = await Promise.all([
+-        detectGitBash(),
+-        detectWsl(),
+-      ])
+-
+-      const recommended = selectWindowsShell({ gitBash: gitBashStatus, wsl: wslStatus })
+-
+-      shellEnvironmentStatus = {
+-        gitBash: gitBashStatus,
+-        wsl: wslStatus,
+-        recommended,
+-      }
+-
+-      console.log('[运行时初始化] Shell 环境检测完成:', {
+-        gitBash: gitBashStatus.available ? `✅ ${gitBashStatus.version}` : `❌ ${gitBashStatus.error}`,
+-        wsl: wslStatus.available
+-          ? `✅ WSL ${wslStatus.version} (${wslStatus.defaultDistro})`
+-          : `❌ ${wslStatus.error}`,
+-        recommended: recommended || '⚠️ 无可用环境',
+-      })
+-    } catch (error) {
+-      console.error('[运行时初始化] Shell 环境检测失败:', error)
+-    }
++async function detectShell(options: RuntimeInitOptions): Promise<ShellEnvironmentStatus | undefined> {
++  if (process.platform !== 'win32' || options.skipShellDetection) return undefined
++  try {
++    const [gitBash, wsl] = await Promise.all([detectGitBash(), detectWsl()])
++    return { gitBash, wsl, recommended: selectWindowsShell({ gitBash, wsl }) }
++  } catch (error) {
++    console.error('[运行时初始化] Shell 环境检测失败:', error)
++    return undefined
+   }
++}
+ 
+-  // 构建运行时状态
+-  const runtimeStatus: RuntimeStatus = {
+-    node: nodeStatus,
+-    bun: bunStatus,
+-    git: gitStatus,
+-    shell: shellEnvironmentStatus,
+-    envLoaded,
+-    initializedAt: Date.now(),
+-  }
++// 环境变量必须先合并；其余探测相互独立。所有使用者共享同一轮结果，
++// 手动重检时切换整轮引用，旧探测即便最晚完成也无法覆盖新结果。
++function startChecks(options: RuntimeInitOptions): RuntimeChecks {
++  const startTime = Date.now()
++  const environment = prepareEnvironment(options)
++  // execFile 虽然异步，但创建系统进程有同步成本，先把本轮让给首窗。
++  const ready = environment.then((loaded) => nextTurn(loaded))
++  const shell = ready.then(() => detectShell(options))
++  const status = ready.then(async (envLoaded): Promise<RuntimeStatus> => {
++    const [node, bun, git, shellStatus] = await Promise.all([
++      options.skipNodeDetection
++        ? { available: false, path: null, version: null, error: '已跳过 Node.js 检测' }
++        : detectNodeRuntime(),
++      options.skipBunDetection
++        ? { available: false, path: null, version: null, source: null, error: '已跳过 Bun 检测' }
++        : detectBunRuntime(),
++      options.skipGitDetection
++        ? { available: false, path: null, version: null, error: '已跳过 Git 检测' }
++        : detectGitRuntime(),
++      shell,
++    ])
++    return { node, bun, git, shell: shellStatus, envLoaded, initializedAt: Date.now() }
++  })
++  const checks = { environment, shell, status }
++  current = checks
++  isInitialized = false
++  // 启动时可能无人打开设置页，必须在本轮直接接住异步错误。
++  void status.then(() => {
++    if (current === checks) isInitialized = true
++    console.log(`[运行时初始化] 初始化完成 (耗时 ${Date.now() - startTime}ms)`)
++  }, (error) => console.error('[运行时初始化] 探测失败:', error))
++  return checks
++}
+ 
+-  // 缓存状态
+-  runtimeStatusCache = runtimeStatus
+-  isInitialized = true
++/** 首窗只依赖登录环境；保持启动时跳过 Node.js 检测的约定。 */
++export async function initializeDesktopRuntime(): Promise<void> {
++  await startChecks({ skipNodeDetection: true }).environment
++}
+ 
+-  const duration = Date.now() - startTime
+-  console.log(`[运行时初始化] 初始化完成 (耗时 ${duration}ms)`)
+-  console.log('[运行时初始化] 状态:', {
+-    node: nodeStatus.available ? `✅ ${nodeStatus.version}` : `❌ ${nodeStatus.error}`,
+-    bun: bunStatus.available ? `✅ ${bunStatus.version} (${bunStatus.source})` : `❌ ${bunStatus.error}`,
+-    git: gitStatus.available ? `✅ ${gitStatus.version}` : `❌ ${gitStatus.error}`,
+-    shell: shellEnvironmentStatus
+-      ? `${shellEnvironmentStatus.recommended ? '✅' : '⚠️'} ${shellEnvironmentStatus.recommended || '无可用环境'}`
+-      : '⏭️ 跳过（非 Windows）',
+-    envLoaded: envLoaded ? '✅' : '⚠️ 未加载或不需要',
+-  })
++/** Windows 首条指令不能在 Shell 未判定时错误回退，也无需等待 Bun / Git。 */
++export async function getAgentRuntimeStatus(): Promise<Pick<RuntimeStatus, 'shell'> | null> {
++  if (process.platform !== 'win32' || !current) return null
++  return { shell: await current.shell }
++}
+ 
+-  return runtimeStatus
++export function initializeRuntime(options: RuntimeInitOptions = {}): Promise<RuntimeStatus> {
++  return startChecks(options).status
+ }
+ 
+-/**
+- * 获取当前运行时状态
+- *
+- * @returns 运行时状态，如果未初始化返回 null
+- */
+-export function getRuntimeStatus(): RuntimeStatus | null {
+-  return runtimeStatusCache
++/** 设置页等待完整结果，不会在启动期间误报“未安装”。 */
++export async function getRuntimeStatus(): Promise<RuntimeStatus | null> {
++  while (current) {
++    const requested = current
++    const status = await requested.status.catch(() => null)
++    if (requested === current) return status
++  }
++  return null
+ }
+ 
+-/**
+- * 检查运行时是否已初始化
+- *
+- * @returns 是否已初始化
+- */
+ export function isRuntimeInitialized(): boolean {
+   return isInitialized
+ }
+ 
+-/**
+- * 重新初始化运行时
+- *
+- * @param options - 初始化选项
+- * @returns 新的运行时状态
+- */
+-export async function reinitializeRuntime(options: RuntimeInitOptions = {}): Promise<RuntimeStatus> {
+-  isInitialized = false
+-  runtimeStatusCache = null
+-  return initializeRuntime(options)
+-}
++export const reinitializeRuntime = initializeRuntime
+ 
+ // 重新导出子模块的函数，方便外部使用
+ export { getGitRepoStatus } from './git-detector'
+diff --git a/apps/electron/src/main/lib/shell-env.ts b/apps/electron/src/main/lib/shell-env.ts
+index b6d8d04..f7d11ac 100644
+--- a/apps/electron/src/main/lib/shell-env.ts
++++ b/apps/electron/src/main/lib/shell-env.ts
+@@ -12,7 +12,8 @@
+  * 应用启动时运行用户的登录 Shell，提取完整的环境变量
+  */
+ 
+-import { execSync } from 'child_process'
++import { execFile } from 'node:child_process'
++import { promisify } from 'node:util'
+ import { app } from 'electron'
+ import type { ShellEnvResult } from '@carpus/shared'
+ import { loadWindowsEnv } from './windows-env'
+@@ -90,7 +91,7 @@ export async function getShellEnv(shell: string): Promise<Record<string, string>
+   const marker = '__CARPUS_ENV_START__'
+   const command = `echo ${marker} && env`
+ 
+-  const output = execSync(`${shell} -l -i -c '${command}'`, {
++  const probe = promisify(execFile)(shell, ['-l', '-i', '-c', command], {
+     encoding: 'utf-8',
+     timeout: 10000, // 10 秒超时
+     env: {
+@@ -103,8 +104,10 @@ export async function getShellEnv(shell: string): Promise<Record<string, string>
+       APPLE_SUPPRESS_DEVELOPER_TOOL_POPUP: '1',
+       GIT_TERMINAL_PROMPT: '0',
+     },
+-    stdio: ['pipe', 'pipe', 'pipe'],
+   })
++  // 与原同步探测一样为 stdin 发送 EOF，避免登录脚本等待交互输入。
++  probe.child.stdin?.end()
++  const { stdout: output } = await probe
+ 
+   // 找到标记位置，只解析标记之后的内容
+   const markerIndex = output.indexOf(marker)

@@ -1,0 +1,411 @@
+diff --git a/apps/electron/src/renderer/components/agent/ContentBlock.tsx b/apps/electron/src/renderer/components/agent/ContentBlock.tsx
+index 2b6eb10..74748fd 100644
+--- a/apps/electron/src/renderer/components/agent/ContentBlock.tsx
++++ b/apps/electron/src/renderer/components/agent/ContentBlock.tsx
+@@ -24,8 +24,9 @@ import { getTaskGetStatusLabel, parseTaskGetResult, type ParsedTaskGetResult } f
+ import { parseTaskListResult, type ParsedTaskListItem } from './tool-result-renderers/task-list-result'
+ import { formatDuration } from './AgentMessages'
+ import { useSmoothStream } from '@carpus/ui'
+-import { useToolExecution } from './use-tool-execution'
++import { useToolExecution, useToolResult } from './use-tool-execution'
+ import { ProcessTimelineContext, ProcessTimelineStep } from './ProcessTimelineStep'
++import { getProcessInputPreview } from './process-timeline-presentation'
+ import { ProcessTimelineText, ProcessTimelineTool } from './ProcessTimelineContent'
+ import type {
+   SDKContentBlock,
+@@ -38,6 +39,9 @@ import type {
+ import { FadeTitle } from '@/components/ui/fade-title'
+ import { DisclosureChevron } from '@/components/ui/disclosure-chevron'
+ 
++// 保留已展开详情的内部状态，同时避免每个流式增量都重新绘制未变化的终端输出。
++const StableToolResult = React.memo(ToolResultRenderer)
++
+ // ===== useSubAgentMeta Hook =====
+ 
+ interface SubAgentMeta {
+@@ -47,8 +51,9 @@ interface SubAgentMeta {
+ }
+ 
+ /** 从 allMessages 中查找匹配 toolUseId 的 task_notification 系统消息，提取用量数据 */
+-function useSubAgentMeta(toolUseId: string, allMessages: SDKMessage[]): SubAgentMeta | null {
++function useSubAgentMeta(toolUseId: string | undefined, allMessages: SDKMessage[]): SubAgentMeta | null {
+   return React.useMemo(() => {
++    if (toolUseId === undefined) return null
+     for (const msg of allMessages) {
+       if (msg.type !== 'system') continue
+       const sysMsg = msg as SDKSystemMessage
+@@ -313,7 +318,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
+   }, [block.name, resultText, isError])
+   const isAgentTool = block.name === 'Agent' || block.name === 'Task'
+   const hasChildren = isAgentTool && childBlocks && childBlocks.length > 0
+-  const subAgentMeta = useSubAgentMeta(block.id, allMessages)
++  const subAgentMeta = useSubAgentMeta(isAgentTool ? block.id : undefined, allMessages)
+ 
+   // Agent/Task 子代理内容默认折叠
+   const [childrenExpanded, setChildrenExpanded] = React.useState(false)
+@@ -527,7 +532,7 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
+           'ml-5.5 mt-1 mb-2 pl-3 border-l-2 border-border/30',
+           animate && 'animate-in fade-in slide-in-from-top-1 duration-150',
+         )}>
+-          <ToolResultRenderer
++          <StableToolResult
+             toolName={block.name}
+             input={block.input}
+             result={resultText}
+@@ -542,24 +547,26 @@ function ToolUseBlock({ block, allMessages, animate = false, index = 0, dimmed =
+ 
+ /** 时间线详情沿用现有结果渲染器；收起行不出现状态文字或额外控件。 */
+ function TimelineToolUseBlock({ block, allMessages, childBlocks, basePath, isStreaming }: ToolUseBlockProps): React.ReactElement {
+-  const { result } = useToolExecution(block.id, allMessages, isStreaming)
+-  return (
++  const result = useToolResult(block.id, allMessages)
++  // 叶子只随自身输入/结果改变；子代理仍逐帧接收最新消息，不能冻结后到的子工具结果。
++  const children = childBlocks?.map((childBlock, index) => (
++    <ProcessTimelineStep key={index} block={childBlock} allMessages={allMessages} isStreaming={isStreaming} isLast={index === childBlocks.length - 1}>
++      <ContentBlock block={childBlock} allMessages={allMessages} basePath={basePath} isStreaming={isStreaming} />
++    </ProcessTimelineStep>
++  ))
++  return React.useMemo(() => (
+     <ProcessTimelineTool block={block}>
+       {(block.name === 'Agent' || block.name === 'Task') && typeof block.input.prompt === 'string' && (
+         <p className="whitespace-pre-wrap break-words">{block.input.prompt}</p>
+       )}
+-      {childBlocks?.map((childBlock, index) => (
+-        <ProcessTimelineStep key={index} block={childBlock} allMessages={allMessages} isStreaming={isStreaming} isLast={index === childBlocks.length - 1}>
+-          <ContentBlock block={childBlock} allMessages={allMessages} basePath={basePath} isStreaming={isStreaming} />
+-        </ProcessTimelineStep>
+-      ))}
++      {children}
+       {result?.result ? (
+-        <ToolResultRenderer toolName={block.name} input={block.input} result={result.result} isError={result.isError === true} basePath={basePath} />
+-      ) : !childBlocks?.length ? (
+-        <pre className="overflow-auto whitespace-pre-wrap break-words font-mono">{JSON.stringify(block.input, null, 2)}</pre>
++        <StableToolResult toolName={block.name} input={block.input} result={result.result} isError={result.isError === true} basePath={basePath} />
++      ) : !children?.length ? (
++        <pre className="overflow-auto whitespace-pre-wrap break-words font-mono">{getProcessInputPreview(block)}</pre>
+       ) : null}
+     </ProcessTimelineTool>
+-  )
++  ), [block, result, basePath, children])
+ }
+ 
+ // ===== 思考块（默认折叠，Thinking 标签 + 虚线边框） =====
+diff --git a/apps/electron/src/renderer/components/agent/ProcessTimelineContent.tsx b/apps/electron/src/renderer/components/agent/ProcessTimelineContent.tsx
+index 5def3bf..721f18e 100644
+--- a/apps/electron/src/renderer/components/agent/ProcessTimelineContent.tsx
++++ b/apps/electron/src/renderer/components/agent/ProcessTimelineContent.tsx
+@@ -3,7 +3,7 @@ import type { SDKToolUseBlock } from '@carpus/shared'
+ import { FileText, Search, Terminal } from 'lucide-react'
+ import { DisclosureChevron } from '@/components/ui/disclosure-chevron'
+ import { cn } from '@/lib/utils'
+-import { getProcessActionLabel } from './process-timeline-presentation'
++import { getProcessActionLabel, isProcessCommand } from './process-timeline-presentation'
+ 
+ interface ProcessCurrentTool {
+   currentToolId: string | null
+@@ -26,7 +26,7 @@ export function ProcessTimelineTool({ block, children }: ProcessTimelineToolProp
+   const contentId = React.useId()
+   const label = getProcessActionLabel(block)
+   const name = block.name.toLowerCase()
+-  const Icon = ['bash', 'terminalexecute'].includes(name) ? Terminal : /search|grep|glob|find/.test(name) ? Search : FileText
++  const Icon = isProcessCommand(name) ? Terminal : /search|grep|glob|find/.test(name) ? Search : FileText
+ 
+   return (
+     <div className="process-trace-tool">
+diff --git a/apps/electron/src/renderer/components/agent/ProcessTimelineStep.tsx b/apps/electron/src/renderer/components/agent/ProcessTimelineStep.tsx
+index 6412dba..f894218 100644
+--- a/apps/electron/src/renderer/components/agent/ProcessTimelineStep.tsx
++++ b/apps/electron/src/renderer/components/agent/ProcessTimelineStep.tsx
+@@ -1,5 +1,6 @@
+ import * as React from 'react'
+ import type { SDKContentBlock, SDKMessage } from '@carpus/shared'
++import { isProcessCommand } from './process-timeline-presentation'
+ import { useToolExecution } from './use-tool-execution'
+ 
+ /** 只将当前节点的内容路由到极简展示，最终答案与普通工具卡不受影响。 */
+@@ -17,7 +18,7 @@ export function ProcessTimelineStep({ block, allMessages, isStreaming, isLast, c
+   const toolId = block.type === 'tool_use' && typeof block.id === 'string' ? block.id : ''
+   const { presentation } = useToolExecution(toolId, allMessages, isStreaming)
+   // 只强调命令；思考、文件工具和权限状态沿用原来的语义。
+-  const command = block.type === 'tool_use' && typeof block.name === 'string' && ['bash', 'powershell', 'terminalexecute'].includes(block.name.toLowerCase())
++  const command = block.type === 'tool_use' && typeof block.name === 'string' && isProcessCommand(block.name)
+   const status = toolId ? presentation.status : 'recorded'
+   const running = status === 'running' || status === 'approval-submitting'
+ 
+diff --git a/apps/electron/src/renderer/components/agent/process-live-status.ts b/apps/electron/src/renderer/components/agent/process-live-status.ts
+index 80af7fc..b06b523 100644
+--- a/apps/electron/src/renderer/components/agent/process-live-status.ts
++++ b/apps/electron/src/renderer/components/agent/process-live-status.ts
+@@ -1,4 +1,5 @@
+-import type { SDKContentBlock, SDKMessage, SDKToolUseBlock, SDKUserMessage } from '@carpus/shared'
++import type { SDKContentBlock, SDKMessage, SDKToolUseBlock } from '@carpus/shared'
++import { getToolResultIndex } from './tool-result-index'
+ import { getProcessActionLabel } from './process-timeline-presentation'
+ 
+ export interface ProcessLiveStatus {
+@@ -36,16 +37,8 @@ export function getProcessLiveStatus(
+       waiting: false,
+     }
+   }
+-  const completed = new Set<string>()
+-  for (const message of messages) {
+-    if (message.type !== 'user') continue
+-    const content = (message as SDKUserMessage).message?.content
+-    if (!Array.isArray(content)) continue
+-    for (const block of content) {
+-      if (block.type === 'tool_result' && typeof block.tool_use_id === 'string') completed.add(block.tool_use_id)
+-    }
+-  }
+-  const unresolved = tools.filter((block) => !completed.has(block.id))
++  const completed = tools.length ? getToolResultIndex(messages) : undefined
++  const unresolved = tools.filter((block) => !completed?.has(block.id))
+   const approval = unresolved.findLast((block) => pendingToolIds.has(block.id))
+   const current = approval ?? unresolved.at(-1)
+   if (current) {
+diff --git a/apps/electron/src/renderer/components/agent/process-timeline-presentation.ts b/apps/electron/src/renderer/components/agent/process-timeline-presentation.ts
+index db524b1..7be1bb6 100644
+--- a/apps/electron/src/renderer/components/agent/process-timeline-presentation.ts
++++ b/apps/electron/src/renderer/components/agent/process-timeline-presentation.ts
+@@ -15,15 +15,27 @@ function firstString(input: Record<string, unknown>, ...keys: string[]): string
+   return undefined
+ }
+ 
++export function isProcessCommand(name: string): boolean {
++  return ['bash', 'powershell', 'terminalexecute'].includes(name.toLowerCase())
++}
++
++// 预览单条命令时保留换行和引号。存在其他参数时仍显示完整输入，不隐去执行上下文。
++export function getProcessInputPreview({ name, input }: SDKToolUseBlock): string {
++  if (isProcessCommand(name) && typeof input.command === 'string' && input.command.trim() && Object.keys(input).length === 1) {
++    return input.command
++  }
++  return JSON.stringify(input, null, 2)
++}
++
+ /** 时间线只描述动作与对象，不把运行/成功/失败混进动作短语。 */
+ export function getProcessActionLabel(block: SDKToolUseBlock): ProcessActionLabel {
+   const { name, input } = block
+   const path = firstString(input, 'file_path', 'filePath', 'path', 'notebook_path')
+   const intent = firstString(input, '_intent', 'description')
++  if (isProcessCommand(name)) {
++    return { action: intent?.replace(/^(?:正在)?执行\s*/, '') || '执行', object: firstString(input, 'command') ?? '命令', monospace: true }
++  }
+   switch (name.toLowerCase()) {
+-    case 'bash':
+-    case 'terminalexecute':
+-      return { action: intent?.replace(/^(?:正在)?执行\s*/, '') || '执行', object: firstString(input, 'command') ?? '命令', monospace: true }
+     case 'read': return { action: '读取', object: path ?? '文件', monospace: !!path }
+     case 'write': return { action: '写入', object: path ?? '文件', monospace: !!path }
+     case 'edit':
+diff --git a/apps/electron/src/renderer/components/agent/tool-result-index.test.ts b/apps/electron/src/renderer/components/agent/tool-result-index.test.ts
+new file mode 100644
+index 0000000..ef8e291
+--- /dev/null
++++ b/apps/electron/src/renderer/components/agent/tool-result-index.test.ts
+@@ -0,0 +1,100 @@
++import { describe, expect, test } from 'bun:test'
++import type { SDKMessage, SDKToolResultBlock, SDKToolUseBlock } from '@carpus/shared'
++import { getToolExecutionPresentation } from '../../lib/tool-execution-presentation'
++import { getProcessLiveStatus } from './process-live-status'
++import { getProcessActionLabel, getProcessInputPreview } from './process-timeline-presentation'
++import { decodeToolResult, getToolResultIndex } from './tool-result-index'
++
++function command(id: string, name = 'Bash', text = 'pwd'): SDKToolUseBlock {
++  return { type: 'tool_use', id, name, input: { command: text } }
++}
++
++function message(...content: SDKToolResultBlock[]): SDKMessage {
++  return { type: 'user', parent_tool_use_id: null, message: { content } }
++}
++
++function output(id: string, content: unknown, error = false): SDKToolResultBlock {
++  return { type: 'tool_result', tool_use_id: id, content, is_error: error }
++}
++
++describe('Given 并行命令、回放与延迟结果', () => {
++  test('When 穷举结果顺序、状态及审批子集 Then 行与实时动作仅采信各自首次匹配结果', () => {
++    const calls = [command('A'), command('B'), command('C')]
++    const orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]
++    const states = [undefined, 'success', 'error', 'denied', 'cancelled'] as const
++    for (const a of states) for (const b of states) for (const c of states) {
++      const expected = [a, b, c]
++      for (const order of orders) {
++        const messages = order.flatMap((i) => {
++          const state = expected[i]
++          if (!state) return []
++          const text = state === 'denied' ? '用户拒绝了此操作' : state === 'cancelled' ? 'Error: 操作已中止' : state === 'error' ? '日志：用户拒绝了此操作' : ''
++          const id = calls[i]!.id
++          return [message(output('unrelated', ''), output(id, text, state !== 'success')), message(output(id, 'replay', state === 'success'))]
++        })
++        const index = getToolResultIndex(messages)
++        for (let mask = 0; mask < 8; mask++) {
++          const waiting = new Set(calls.filter((_, i) => mask & (1 << i)).map((call) => call.id))
++          const open = calls.filter((_, i) => !expected[i])
++          const approval = open.findLast((call) => waiting.has(call.id))
++          const live = getProcessLiveStatus(calls, messages, true, waiting)
++          expect(live.key).toBe(approval?.id ?? open.at(-1)?.id ?? 'action:正在整理回复')
++          expect(live.waiting).toBe(!!approval)
++          calls.forEach(({ id }, i) => {
++            const result = decodeToolResult(index.get(id))
++            const pending = waiting.has(id)
++            const state = getToolExecutionPresentation({ result, isStreaming: true, approval: pending ? 'pending' : undefined })
++            expect(state.status).toBe(expected[i] ?? (pending ? 'pending' : 'running'))
++            expect(getToolExecutionPresentation({ result }).status).toBe(expected[i] ?? 'unknown')
++          })
++        }
++      }
++    }
++  })
++
++  test('When 快照替换、切换会话或回退 Then 同名调用不串用证据且多段输出保持顺序', () => {
++    const initial: SDKMessage[] = [{ type: 'assistant', parent_tool_use_id: null, message: { content: [command('A')] } }]
++    const done = [...initial, message(output('A', [{ type: 'text', text: '一' }, { type: 'image' }, { type: 'text', text: '二' }]))]
++    const other = [message(output('A', '另一个会话', true))]
++    const read = (messages: SDKMessage[]) => decodeToolResult(getToolResultIndex(messages).get('A'))
++    expect(read(initial)).toBeNull()
++    expect(read(done)).toEqual({ result: '一\n二', isError: false })
++    expect(read(other)).toEqual({ result: '另一个会话', isError: true })
++    expect(read(done.slice(0, 1))).toBeNull()
++    expect(read(done)).toEqual({ result: '一\n二', isError: false })
++  })
++
++  test('When 1000 条结果反复渲染 Then 每个快照只扫描一次且不提前解码无关输出', () => {
++    let scans = 0
++    let reads = 0
++    const messages: SDKMessage[] = Array.from({ length: 1000 }, (_, i) => ({
++      type: 'user', parent_tool_use_id: null,
++      message: {
++        get content(): SDKToolResultBlock[] {
++          scans++
++          return [{ type: 'tool_result', tool_use_id: String(i), get content() { reads++; return 'ok' } }]
++        },
++      },
++    }))
++    const calls = messages.map((_, i) => command(String(i)))
++    getProcessLiveStatus(calls, messages, true)
++    for (const call of calls) expect(getToolResultIndex(messages).has(call.id)).toBe(true)
++    expect(scans).toBe(messages.length)
++    expect(reads).toBe(0)
++    expect(decodeToolResult(getToolResultIndex(messages).get('999'))?.result).toBe('ok')
++    expect(reads).toBe(1)
++  })
++
++  test('When 命令名大小写变化 Then 仍展示真实命令，额外参数与换行不丢失', () => {
++    for (const name of ['Bash', 'PowerShell', 'TerminalExecute']) {
++      for (const variant of [name, name.toUpperCase(), name.toLowerCase()]) {
++        const text = 'Get-Location\nGet-Date'
++        const block = command('A', variant, text)
++        expect(getProcessActionLabel(block)).toEqual({ action: '执行', object: text, monospace: true })
++        expect(getProcessInputPreview(block)).toBe(text)
++        const input = { ...block.input, cwd: '/example' }
++        expect(JSON.parse(getProcessInputPreview({ ...block, input }))).toEqual(input)
++      }
++    }
++  })
++})
+diff --git a/apps/electron/src/renderer/components/agent/tool-result-index.ts b/apps/electron/src/renderer/components/agent/tool-result-index.ts
+new file mode 100644
+index 0000000..758b591
+--- /dev/null
++++ b/apps/electron/src/renderer/components/agent/tool-result-index.ts
+@@ -0,0 +1,46 @@
++import type { SDKMessage, SDKToolResultBlock, SDKUserMessage } from '@carpus/shared'
++
++interface ToolResultData {
++  result?: string
++  isError?: boolean
++}
++
++// 同一份不可变消息快照由实时状态、所有时间线节点和详情共享。
++// 不按会话/调用 ID 全局缓存：切换会话、回退或替换历史后，旧结果不能沿用。
++const snapshots = new WeakMap<readonly SDKMessage[], ReadonlyMap<string, SDKToolResultBlock>>()
++
++export function getToolResultIndex(messages: readonly SDKMessage[]): ReadonlyMap<string, SDKToolResultBlock> {
++  const cached = snapshots.get(messages)
++  if (cached) return cached
++
++  const results = new Map<string, SDKToolResultBlock>()
++  for (const message of messages) {
++    if (message.type !== 'user') continue
++    const blocks = (message as SDKUserMessage).message?.content
++    if (!Array.isArray(blocks)) continue
++    for (const block of blocks) {
++      if (block?.type !== 'tool_result') continue
++      const id = block.tool_use_id
++      // 与逐条查找一致：回放或重复结果以首次命中为准。
++      if (typeof id === 'string' && !results.has(id)) results.set(id, block as SDKToolResultBlock)
++    }
++  }
++  snapshots.set(messages, results)
++  return results
++}
++
++/** 只提取正在展示的结果；构建索引时不遍历或拼接历史输出。 */
++export function decodeToolResult(block?: SDKToolResultBlock): ToolResultData | null {
++  if (!block) return null
++  const { content, is_error: isError } = block
++  let result: string | undefined
++  if (typeof content === 'string') {
++    result = content
++  } else if (Array.isArray(content)) {
++    result = content
++      .filter((part) => part?.type === 'text' && typeof part.text === 'string')
++      .map((part) => part.text)
++      .join('\n')
++  }
++  return { result, isError }
++}
+diff --git a/apps/electron/src/renderer/components/agent/use-tool-execution.ts b/apps/electron/src/renderer/components/agent/use-tool-execution.ts
+index 6c068a7..788e0ee 100644
+--- a/apps/electron/src/renderer/components/agent/use-tool-execution.ts
++++ b/apps/electron/src/renderer/components/agent/use-tool-execution.ts
+@@ -3,43 +3,13 @@ import { useAtomValue } from 'jotai'
+ import { allPendingPermissionRequestsAtom } from '@/atoms/agent-atoms'
+ import { useMessageSessionId } from '@/components/ai-elements/message'
+ import { getToolExecutionPresentation } from '@/lib/tool-execution-presentation'
+-import type { SDKMessage, SDKToolResultBlock, SDKUserMessage } from '@carpus/shared'
++import type { SDKMessage } from '@carpus/shared'
++import { decodeToolResult, getToolResultIndex } from './tool-result-index'
+ 
+-interface ToolResultData {
+-  result?: string
+-  isError?: boolean
+-}
+-
+-/** 在 allMessages 中查找匹配 toolUseId 的工具结果 */
+-export function useToolResult(toolUseId: string, allMessages: SDKMessage[]): ToolResultData | null {
+-  return React.useMemo(() => {
+-    if (!toolUseId) return null
+-    for (const msg of allMessages) {
+-      if (msg.type !== 'user') continue
+-      const userMsg = msg as SDKUserMessage
+-      const contentBlocks = userMsg.message?.content
+-      if (!Array.isArray(contentBlocks)) continue
+-
+-      for (const block of contentBlocks) {
+-        if (block.type === 'tool_result') {
+-          const resultBlock = block as SDKToolResultBlock
+-          if (resultBlock.tool_use_id === toolUseId) {
+-            let result: string | undefined
+-            if (typeof resultBlock.content === 'string') {
+-              result = resultBlock.content
+-            } else if (Array.isArray(resultBlock.content)) {
+-              result = (resultBlock.content as Array<{ type: string; text?: string }>)
+-                .filter((c) => c.type === 'text' && typeof c.text === 'string')
+-                .map((c) => c.text)
+-                .join('\n')
+-            }
+-            return { result, isError: resultBlock.is_error }
+-          }
+-        }
+-      }
+-    }
+-    return null
+-  }, [toolUseId, allMessages])
++/** 消息流更新时，未变化的结果块无需重新解码。 */
++export function useToolResult(toolUseId: string, allMessages: SDKMessage[]) {
++  const block = toolUseId ? getToolResultIndex(allMessages).get(toolUseId) : undefined
++  return React.useMemo(() => decodeToolResult(block), [block])
+ }
+ 
+ /** 工具卡与时间线共享结果证据，避免状态判定出现分歧。 */

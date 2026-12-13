@@ -1,0 +1,358 @@
+diff --git a/apps/electron/src/main/lib/adapters/pi-computer-frame.test.ts b/apps/electron/src/main/lib/adapters/pi-computer-frame.test.ts
+new file mode 100644
+index 0000000..410fa31
+--- /dev/null
++++ b/apps/electron/src/main/lib/adapters/pi-computer-frame.test.ts
+@@ -0,0 +1,152 @@
++import { describe, expect, test } from 'bun:test'
++import type { ExtensionToolContext } from '@earendil-works/pi-coding-agent'
++import { Value } from 'typebox/value'
++import { createComputerFixture } from '../../../test-utils/computer-fixture'
++import { buildAgentDesktopArgs, type AgentDesktopEnvelope, type AgentDesktopInput } from '../agent-desktop-protocol'
++import { ComputerFrameError, computerFrameExecutor } from './pi-computer-frame'
++import { buildPiComputerTools } from './pi-computer-tools'
++
++const sdk = { defineTool: (tool: unknown) => tool } as unknown as typeof import('@earendil-works/pi-coding-agent')
++const capture = { command: 'screenshot', screen: 0, pixelFrame: true }
++const click = (frameId: unknown, x = 0, y = 0) => ({ command: 'mouse-click', headed: true, imagePoint: { frameId, x, y } })
++const monitor = () => ({ id: 'display-A', is_primary: true, scale: 2, bounds: { x: -600, y: 20, width: 600, height: 340 } })
++
++// 测试输入只需要 PNG 的签名和 IHDR 尺寸，不能把截图数据复制进文字或帧缓存。
++function image(width = 1200, height = 680, scale = 2) {
++  const header = Buffer.alloc(24)
++  header.write('89504e470d0a1a0a0000000d49484452', 'hex')
++  header.writeUInt32BE(width, 16)
++  header.writeUInt32BE(height, 20)
++  return { data: header.toString('base64'), format: 'png', scale_factor: scale, width, height }
++}
++
++function fixture() {
++  const display = monitor()
++  const f = createComputerFixture({ call: async method => method === 'list-displays' ? [display] : method === 'screenshot' ? image() : undefined })
++  const tool = buildPiComputerTools(sdk, f.binding, 'user', f.controller)[0]!
++  const invoke = async (input: AgentDesktopInput, signal?: AbortSignal) => {
++    const output = await tool.execute('probe', input, signal, undefined, {} as ExtensionToolContext)
++    const first = output.content[0]
++    if (first?.type !== 'text') throw new Error('没有输出 envelope')
++    return { text: JSON.parse(first.text), details: output.details, content: output.content }
++  }
++  const mouseCalls = () => f.calls.filter(c => c.method.startsWith('mouse-'))
++  return { ...f, tool, invoke, mouseCalls, display }
++}
++
++describe('Given Pi computer 生产入口的单次截图坐标', () => {
++  test('When 选择像素输入 Then 原图不变，转换仅一次，既有绝对坐标和语义操作不额外探测', async () => {
++    const f = fixture()
++    expect(Value.Check(f.tool.parameters, capture)).toBe(true)
++    expect(Value.Check(f.tool.parameters, click('A'))).toBe(true)
++    expect(Value.Check(f.tool.parameters, { command: 'click', ref: '@snapshot:e1', imagePoint: click('A').imagePoint })).toBe(false)
++    const result = await f.invoke(capture)
++    const frame = result.text.data.frameId
++    expect(typeof frame).toBe('string')
++    expect(result.text.data).not.toHaveProperty('data')
++    expect(result.details).toMatchObject({ data: image() })
++    expect(result.details).not.toHaveProperty('data.frameId')
++    expect(result.content[1]).toMatchObject({ type: 'image', data: image().data })
++    expect((await f.invoke(click(frame, 1199, 679))).text.ok).toBe(true)
++    expect(f.mouseCalls()[0]?.params.args).toEqual(['--headed', 'mouse-click', '--xy=-1,359'])
++    expect((await f.invoke(click(frame))).text.error.code).toBe('INVALID_SCREEN_FRAME')
++    const start = f.calls.length
++    await f.invoke({ command: 'mouse-move', headed: true, xy: '-40.5,23' })
++    await f.invoke({ command: 'click', ref: '@snapshot:e1' })
++    expect(f.calls.slice(start).map(c => c.params.args)).toEqual([['--headed', 'mouse-move', '--xy=-40.5,23'], ['click', '@snapshot:e1']])
++    await f.controller.finishRun(f.binding)
++  })
++
++  test('When 更新布局、撤销授权、停止或跨运行重用 Then 均不投递物理输入（0515f23 / 852c367 / 91481d8）', async () => {
++    for (const event of ['move', 'replace', 'primary', 'scale', 'resize', 'deny', 'consent', 'headed', 'stop', 'abort', 'next', 'other'] as const) {
++      const f = fixture()
++      const token = (await f.invoke(capture)).text.data.frameId
++      const ac = new AbortController()
++      if (event === 'move') f.display.bounds.x++
++      if (event === 'resize') f.display.bounds.height++
++      if (event === 'replace') f.display.id = 'display-B'
++      if (event === 'primary') f.display.is_primary = false
++      if (event === 'scale') f.display.scale = 1
++      if (event === 'deny') f.auth.recordAppDecision('Notes', 'denied')
++      if (event === 'consent') f.auth.updatePreferences({ shareObservations: false })
++      if (event === 'headed') f.auth.updatePreferences({ headedAllowed: false })
++      if (event === 'abort') ac.abort()
++      if (event === 'stop') await f.controller.stop('用户接管', 'paused')
++      if (event === 'next') await f.invoke({ command: 'snapshot' })
++      if (event === 'other') {
++        const other = fixture()
++        expect((await other.invoke(click(token))).text.ok).toBe(false)
++        expect(other.mouseCalls()).toHaveLength(0)
++        await other.controller.finishRun(other.binding)
++      } else {
++        expect((await f.invoke(click(token), ac.signal)).text.ok).toBe(false)
++        expect(f.mouseCalls()).toHaveLength(0)
++      }
++      await f.controller.finishRun(f.binding)
++    }
++  })
++
++  test('When 几何、缩放与像素任意变化 Then 映射落在正确半开格子且无二次 DPI（80eba3a）', async () => {
++    let seed = 0xcafebabe
++    const pick = (n: number) => (((seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 2 ** 32) * n) | 0
++    const screen = monitor()
++    let screenshot = image()
++    let args: string[] = []
++    const next = computerFrameExecutor(async input => {
++      args = buildAgentDesktopArgs(input)
++      const data = input.command === 'list-displays' ? [monitor(), screen] : input.command === 'screenshot' ? screenshot : {}
++      return { version: '2.5', command: input.command, ok: true, data }
++    })
++    screen.id = 'display-B'
++    screen.is_primary = false
++    for (let i = 0; i < 2048; i++) {
++      const bounds = { x: pick(16001) - 8000, y: pick(10001) - 5000, width: 4 * (1 + pick(1500)), height: 4 * (1 + pick(1000)) }
++      screen.bounds = bounds
++      screen.scale = [1, 1.25, 1.5, 1.75, 2, 3][pick(6)]!
++      const pixelsPerUnit = i % 2 ? 1 : screen.scale
++      screenshot = image(bounds.width * pixelsPerUnit, bounds.height * pixelsPerUnit, screen.scale)
++      const { frameId } = await next({ ...capture, screen: 1 })
++      const x = i % 7 === 0 ? screenshot.width - 1 : pick(screenshot.width)
++      const y = i % 11 === 0 ? 0 : pick(screenshot.height)
++      await next({ ...click(frameId, x, y), command: i % 3 ? 'mouse-click' : 'mouse-move' })
++      const [gx, gy] = args[2]!.slice('--xy='.length).split(',').map(Number)
++      for (const [pixel, unit, size] of [[x, gx! - bounds.x, bounds.width], [y, gy! - bounds.y, bounds.height]] as const) {
++        expect(unit >= 0 && unit < size && unit * pixelsPerUnit <= pixel + 0.5 && pixel + 0.5 < (unit + 1) * pixelsPerUnit).toBe(true)
++      }
++    }
++  })
++
++  test('When 过期、裁图、坏元数据、越界、混用、并发失效 Then 不钳制或回退到绝对坐标', async () => {
++    let time = 0
++    let pending = false
++    let unblock!: () => void
++    let pixels = image()
++    let dispatched = 0
++    const next = computerFrameExecutor(async (input): Promise<AgentDesktopEnvelope> => {
++      if (input.command.startsWith('mouse-')) dispatched++
++      if (input.command === 'list-displays' && pending) await new Promise<void>(resolve => { unblock = resolve })
++      return { version: '2.5', command: input.command, ok: true, data: input.command === 'screenshot' ? pixels : [monitor()] }
++    }, () => time)
++    for (const bad of [image(1000, 500), image(1200, 680, 1), { ...image(), data: 'broken' }, { ...image(), data: image(600, 340).data }]) {
++      pixels = bad
++      await expect(next(capture)).rejects.toBeInstanceOf(ComputerFrameError)
++    }
++    pixels = image()
++    for (const v of [-1, 1200, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER]) {
++      const { frameId } = await next(capture)
++      await expect(next(click(frameId, v))).rejects.toBeInstanceOf(ComputerFrameError)
++    }
++    await expect(next({ ...click((await next(capture)).frameId), xy: '5,5' })).rejects.toBeInstanceOf(ComputerFrameError)
++    await expect(next({ ...click((await next(capture)).frameId), headed: false })).rejects.toBeInstanceOf(ComputerFrameError)
++    const first = await next(capture)
++    time += 15_000
++    await expect(next(click(first.frameId))).rejects.toBeInstanceOf(ComputerFrameError)
++    const second = await next(capture)
++    pending = true
++    const late = next(click(second.frameId))
++    await next({ command: 'status' })
++    unblock()
++    await expect(late).rejects.toBeInstanceOf(ComputerFrameError)
++    expect(dispatched).toBe(0)
++  })
++})
+diff --git a/apps/electron/src/main/lib/adapters/pi-computer-frame.ts b/apps/electron/src/main/lib/adapters/pi-computer-frame.ts
+new file mode 100644
+index 0000000..ea08dd3
+--- /dev/null
++++ b/apps/electron/src/main/lib/adapters/pi-computer-frame.ts
+@@ -0,0 +1,91 @@
++import { randomUUID } from 'node:crypto'
++import type { AgentDesktopEnvelope, AgentDesktopInput } from '../agent-desktop-protocol'
++
++type Execute = (input: AgentDesktopInput, signal?: AbortSignal) => Promise<AgentDesktopEnvelope>
++type Display = { id: string; primary: boolean; scale: number; x: number; y: number; width: number; height: number }
++interface Frame {
++  id: string
++  screen: number
++  display: Display
++  started: number
++  width: number
++  height: number
++}
++
++const record = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
++const integer = (v: unknown): v is number => typeof v === 'number' && Number.isSafeInteger(v) && Math.abs(v) <= 120_000
++const positive = (v: unknown): v is number => integer(v) && v > 0
++
++export class ComputerFrameError extends Error {
++  constructor() {
++    super('截图坐标无效、过期或屏幕布局已改变；未投递鼠标动作。请用 screenshot 指定 screen 和 pixelFrame:true 重新观察，不要猜测绝对坐标。')
++  }
++}
++
++function readDisplay(envelope: AgentDesktopEnvelope, screen: number): Display {
++  if (!envelope.ok || envelope.command !== 'list-displays' || !Array.isArray(envelope.data)) throw new ComputerFrameError()
++  const d: unknown = envelope.data[screen]
++  if (!record(d) || typeof d.id !== 'string' || !d.id || typeof d.is_primary !== 'boolean'
++    || typeof d.scale !== 'number' || !Number.isFinite(d.scale) || d.scale <= 0
++    || !record(d.bounds) || envelope.data.filter(item => record(item) && item.id === d.id).length !== 1) throw new ComputerFrameError()
++  const { x, y, width, height } = d.bounds
++  if (!integer(x) || !integer(y) || !positive(width) || !positive(height)) throw new ComputerFrameError()
++  return { id: d.id, primary: d.is_primary, scale: d.scale, x, y, width, height }
++}
++
++function frameFromScreenshot(display: Display, screen: number, started: number, result: AgentDesktopEnvelope): Frame {
++  const image = result.data
++  if (result.command !== 'screenshot' || !record(image) || image.format !== 'png' || typeof image.data !== 'string'
++    || image.scale_factor !== display.scale || !positive(image.width) || !positive(image.height)) throw new ComputerFrameError()
++  // Win 的显示器 bounds 已是物理像素；Mac 的 bounds 是点。只接受整屏原图，不能把裁图/缩略图当成全屏。
++  const native = image.width === display.width && image.height === display.height
++  const scaled = image.width === Math.round(display.width * display.scale) && image.height === Math.round(display.height * display.scale)
++  const header = Buffer.from(image.data.slice(0, 32), 'base64')
++  if ((!native && !scaled) || header.length !== 24 || header.toString('hex', 0, 16) !== '89504e470d0a1a0a0000000d49484452'
++    || header.readUInt32BE(16) !== image.width || header.readUInt32BE(20) !== image.height) throw new ComputerFrameError()
++  return { id: randomUUID(), display, screen, started, width: image.width, height: image.height }
++}
++
++/** 每个 Pi 运行实例仅保留最近一帧的几何信息。凭据只是坐标系标记，不是授权；所有命令仍走 Controller。 */
++export function computerFrameExecutor(execute: Execute, now = () => performance.now()) {
++  let frame: Frame | undefined
++  let epoch = 0
++  return async (input: AgentDesktopInput, signal?: AbortSignal): Promise<{ envelope: AgentDesktopEnvelope; frameId?: string }> => {
++    const ticket = ++epoch
++    const last = frame
++    frame = undefined // 在第一次 await 前消费；并发、失败和其他观察也不能重放。
++    const { pixelFrame, imagePoint, ...native } = input
++    const inspect = async (screen: number) => readDisplay(await execute({ command: 'list-displays' }, signal), screen)
++    const recheck = (snapshot: Frame, current: Display) => {
++      const expected = snapshot.display
++      if (ticket !== epoch || signal?.aborted || now() - snapshot.started >= 15_000
++        || current.id !== expected.id || current.primary !== expected.primary || current.scale !== expected.scale
++        || current.x !== expected.x || current.y !== expected.y || current.width !== expected.width
++        || current.height !== expected.height) throw new ComputerFrameError()
++    }
++    if (imagePoint !== undefined) {
++      if (pixelFrame !== undefined || !last || !record(imagePoint) || imagePoint.frameId !== last.id || Object.keys(imagePoint).length !== 3
++        || (input.command !== 'mouse-click' && input.command !== 'mouse-move') || input.headed !== true || input.xy !== undefined
++        || !integer(imagePoint.x) || !integer(imagePoint.y) || imagePoint.x < 0 || imagePoint.y < 0
++        || imagePoint.x >= last.width || imagePoint.y >= last.height) throw new ComputerFrameError()
++      // 像素中心映射到其所在的逻辑格子。半开区间，边缘不会落到相邻屏；DPI 和应用缩放都不再乘第二次。
++      const d = last.display
++      const x = d.x + Math.floor((imagePoint.x + 0.5) * d.width / last.width)
++      const y = d.y + Math.floor((imagePoint.y + 0.5) * d.height / last.height)
++      recheck(last, await inspect(last.screen))
++      return { envelope: await execute({ ...native, xy: `${x},${y}` }, signal) }
++    }
++    if (pixelFrame === undefined) return { envelope: await execute(input, signal) }
++    if (pixelFrame !== true || input.command !== 'screenshot' || !integer(input.screen) || input.screen < 0
++      || input.app !== undefined || input.windowId !== undefined) throw new ComputerFrameError()
++    const started = now()
++    const display = await inspect(input.screen)
++    if (ticket !== epoch || signal?.aborted) throw new ComputerFrameError()
++    const envelope = await execute(native, signal)
++    if (!envelope.ok) return { envelope }
++    const snapshot = frameFromScreenshot(display, input.screen, started, envelope)
++    recheck(snapshot, await inspect(snapshot.screen))
++    frame = snapshot
++    return { envelope, frameId: snapshot.id }
++  }
++}
+diff --git a/apps/electron/src/main/lib/adapters/pi-computer-tools.ts b/apps/electron/src/main/lib/adapters/pi-computer-tools.ts
+index c8e6f97..8959704 100644
+--- a/apps/electron/src/main/lib/adapters/pi-computer-tools.ts
++++ b/apps/electron/src/main/lib/adapters/pi-computer-tools.ts
+@@ -5,6 +5,7 @@ import { computerController } from '../computer-service'
+ import type { ComputerController } from '../computer-controller'
+ import { AGENT_DESKTOP_COMMANDS, type AgentDesktopEnvelope, type AgentDesktopInput } from '../agent-desktop-protocol'
+ import { getComputerPauseReason } from '../computer-pause'
++import { ComputerFrameError, computerFrameExecutor } from './pi-computer-frame'
+ 
+ export interface ComputerToolDetails {
+   message?: string
+@@ -171,6 +172,16 @@ export function buildComputerToolSchema() {
+     const properties: Record<string, import('typebox').TSchema> = {
+       command: Type.Literal(command),
+     }
++    if (command === 'screenshot') {
++      properties.pixelFrame = Type.Optional(Type.Literal(true, { description: '配合 screen 获取一次性像素坐标帧；不适用于窗口或应用截图' }))
++    }
++    if (command === 'mouse-click' || command === 'mouse-move') {
++      properties.imagePoint = Type.Optional(Type.Object({
++        frameId: Type.String(),
++        x: Type.Integer({ minimum: 0 }),
++        y: Type.Integer({ minimum: 0 }),
++      }, { additionalProperties: false, description: '仅限已获 headed 授权：上一张截图的原图像素（左上为 0,0），与绝对坐标 xy 二选一' }))
++    }
+     const names = new Set([
+       ...spec.positional,
+       ...spec.options,
+@@ -205,6 +216,7 @@ export function buildPiComputerTools(
+   controller: ComputerController = computerController,
+ ): ToolDefinition[] {
+   if (source !== 'user') return []
++  const execute = computerFrameExecutor((input, signal) => controller.execute(binding, input, signal))
+   return [
+     sdk.defineTool({
+       name: 'computer',
+@@ -216,17 +228,14 @@ export function buildPiComputerTools(
+ - 元素引用格式为 @snapshot:eN（例如 @s1:e5）。旧引用随 UI 刷新失效；遇到 STALE_REF 重新 snapshot 或 find。
+ - 密集界面先用 skeleton 概览，再用 root 进行局部精细观察。覆盖层出现时优先指定 surface。
+ - 默认使用 headless 语义操作（不抢焦点、不改剪贴板）。物理键鼠输入需要用户在本地明确授权 headed；headless 失败不会自动转为 headed。
++- 仅当语义定位不适用且已获物理输入许可时，先 screenshot 指定 screen 和 pixelFrame:true，再用 mouse-click 或 mouse-move 传 headed:true 和 imagePoint:{frameId,x,y}（原图像素，用一次，15 秒内）。不要手算 DPI，不把截图像素当绝对 xy；界面变化后重新观察。
+ - ok:true 仅表示命令执行返回，不代表业务成功；必须检查 disposition.delivery 和 retry，并以新快照验证。
+ - 敏感能力（剪贴板读写、通知批量清除、close-app 等）需要用户单独确认。
+ - 用户停止后本轮不得自动恢复或重放，等待新消息。`,
+       parameters: ComputerToolSchema,
+       async execute(_id, input, signal) {
+         try {
+-          const envelope = await controller.execute(
+-            binding,
+-            input as AgentDesktopInput,
+-            signal,
+-          )
++          const { envelope, frameId } = await execute(input as AgentDesktopInput, signal)
+ 
+           let textEnvelope = envelope
+           const contentItems: Array<
+@@ -244,7 +253,7 @@ export function buildPiComputerTools(
+             typeof envelope.data.data === 'string'
+           ) {
+             const { data, ...metadata } = envelope.data
+-            textEnvelope = { ...envelope, data: metadata }
++            textEnvelope = { ...envelope, data: frameId ? { ...metadata, frameId } : metadata }
+             contentItems.push({
+               type: 'image',
+               data,
+@@ -261,15 +270,16 @@ export function buildPiComputerTools(
+         } catch (error) {
+           const pauseReason = getComputerPauseReason(error)
+           const isPaused = Boolean(pauseReason)
++          const invalidFrame = error instanceof ComputerFrameError
+           const message = error instanceof Error ? error.message : String(error)
+           const errorEnvelope: AgentDesktopEnvelope = {
+             version: '2.5',
+             ok: false,
+             command: (input as { command?: string }).command ?? 'unknown',
+             error: {
+-              code: isPaused ? 'COMPUTER_RUN_PAUSED' : 'ERROR',
++              code: isPaused ? 'COMPUTER_RUN_PAUSED' : invalidFrame ? 'INVALID_SCREEN_FRAME' : 'ERROR',
+               message,
+-              disposition: { delivery: 'uncertain', retry: 'unsafe' },
++              disposition: { delivery: invalidFrame ? 'not_delivered' : 'uncertain', retry: 'unsafe' },
+             },
+           }
+           return {
+diff --git a/apps/electron/src/test-utils/computer-tools-fixture.ts b/apps/electron/src/test-utils/computer-tools-fixture.ts
+index 79585ef..31b3293 100644
+--- a/apps/electron/src/test-utils/computer-tools-fixture.ts
++++ b/apps/electron/src/test-utils/computer-tools-fixture.ts
+@@ -1,4 +1,5 @@
+ import { Type } from 'typebox'
++import * as frame from '../main/lib/adapters/pi-computer-frame'
+ import type { ToolDefinition, ExtensionToolContext } from '@earendil-works/pi-coding-agent'
+ import { AGENT_DESKTOP_COMMANDS, type AgentDesktopInput } from '../main/lib/agent-desktop-protocol'
+ import { loadIsolatedModule } from './isolated-module'
+@@ -9,6 +10,7 @@ export function createComputerToolsFixture(options?: Parameters<typeof createCom
+   const fixture = createComputerFixture(options)
+   const { buildPiComputerTools } = loadIsolatedModule<ToolsModule>(`${import.meta.dir}/../main/lib/adapters/pi-computer-tools.ts`, {
+     typebox: { Type },
++    './pi-computer-frame': frame,
+     '../agent-desktop-protocol': { AGENT_DESKTOP_COMMANDS },
+     '../computer-service': { computerController: fixture.controller },
+     '../computer-pause': { getComputerPauseReason: () => undefined },

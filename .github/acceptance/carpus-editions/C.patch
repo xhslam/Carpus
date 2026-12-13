@@ -1,0 +1,349 @@
+diff --git a/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.cjs b/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.cjs
+index 1db2f6c75d6502fe494eb5529838b7e297cf8fb9..7d0e742c952cc4a3585ee47b023a2906e47d7629 100644
+--- a/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.cjs
++++ b/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.cjs
+@@ -6,11 +6,52 @@ const path = require("node:path");
+ const DEFAULT_COLS = 80;
+ const DEFAULT_ROWS = 24;
+ const MAX_OUTPUT_BUFFER_LENGTH = 200_000;
++const REPLAY_PAGE_LENGTH = 4096;
+ const SESSION_ID_PATTERN = /^[a-zA-Z0-9_-]+$/;
+ const WORKING_HEARTBEAT_TIMEOUT_MS = 30_000;
+ const WAITING_OBSERVATION_WINDOW_MS = 3_000;
+ const WAITING_BURST_REQUIRED_MS = 1_500;
+ 
++// 实时数据逐包转发；只有切回终端、列举会话或退出时才拼回放快照。
++// 除首尾外每页至少 4 Ki 码元，避免大量短进度消息堆积成无界数组。
++function createOutputReplay() {
++  const pages = [];
++  let length = 0;
++  return {
++    append(data) {
++      if (!data) return;
++      if (data.length >= MAX_OUTPUT_BUFFER_LENGTH) {
++        pages.length = 0;
++        const tail = data.slice(-MAX_OUTPUT_BUFFER_LENGTH);
++        // 只保留尾部，避免 V8 的切片继续引用整块大字符串。按 UTF-16 原样复制。
++        pages.push(data.length === tail.length ? data : Buffer.from(tail, "utf16le").toString("utf16le"));
++        length = MAX_OUTPUT_BUFFER_LENGTH;
++        return;
++      }
++      const last = pages.length - 1;
++      if (last >= 0 && pages[last].length < REPLAY_PAGE_LENGTH) {
++        pages[last] += data;
++      } else {
++        pages.push(data);
++      }
++      length += data.length;
++      if (length <= MAX_OUTPUT_BUFFER_LENGTH) return;
++      let excess = length - MAX_OUTPUT_BUFFER_LENGTH;
++      length = MAX_OUTPUT_BUFFER_LENGTH;
++      while (excess >= pages[0].length) excess -= pages.shift().length;
++      if (excess) pages[0] = pages[0].slice(excess);
++    },
++    snapshot() {
++      if (pages.length > 1) {
++        const snapshot = pages.join("");
++        pages.length = 0;
++        pages.push(snapshot);
++      }
++      return pages[0] ?? "";
++    },
++  };
++}
++
+ function isConfirmationKey(data) {
+   if (typeof data !== "string") {
+     data = String(data ?? "");
+@@ -263,6 +304,7 @@ function createTerminalSessionManager(options = {}) {
+   const emitter = new EventEmitter();
+   const sessions = new Map();
+   const endedSessions = new Map();
++  const generations = new Map();
+   const homedir = options.homedir ?? (() => os.homedir());
+   const logger = options.logger ?? null;
+   // PTY candidates in preference order. Tests may inject a single backend via
+@@ -511,8 +553,6 @@ function createTerminalSessionManager(options = {}) {
+       session.agentState = "idle";
+       session.unread = false;
+     }
+-    // Pipe error/exit notifications can both fire for the same failure.
+-    if (!session && endedSessions.has(sessionId)) return;
+     const exit = {
+       errorMessage,
+       exitCode: typeof exitCode === "number" ? exitCode : null,
+@@ -526,7 +566,7 @@ function createTerminalSessionManager(options = {}) {
+       // before renderer attach. They are never saved as running recovery tabs.
+       if (endedSessions.size > 50) endedSessions.delete(endedSessions.keys().next().value);
+     }
+-    removeSession(sessionId);
++    if (session) removeSession(sessionId);
+     emitter.emit("exit", { ...exit, ...(record ? { output: record.output, outputSequence: record.outputSequence } : {}) });
+   }
+ 
+@@ -534,9 +574,7 @@ function createTerminalSessionManager(options = {}) {
+     const normalizedData = toTerminalData(data);
+     const session = sessions.get(sessionId);
+     if (session) {
+-      session.output = `${session.output ?? ""}${normalizedData}`.slice(
+-        -MAX_OUTPUT_BUFFER_LENGTH,
+-      );
++      session.output.append(normalizedData);
+       session.outputSequence = (session.outputSequence ?? 0) + 1;
+ 
+       if (session.agentState === "working") {
+@@ -625,6 +663,20 @@ function createTerminalSessionManager(options = {}) {
+     // real TTY.
+     const ptyFailures = [];
+     const candidates = getPtyCandidates();
++    // kill 后可以立即复用 ID。旧进程的尾包、迟到退出和重复关闭事件
++    // 都不能作用到新进程；未复用 ID 时仍交付取消导致的真实退出码。
++    const generation = Symbol();
++    generations.set(sessionId, generation);
++    function onData(data) {
++      if (generations.get(sessionId) === generation && sessions.has(sessionId)) {
++        emitData(sessionId, data);
++      }
++    }
++    function onExit(exitCode, signal, message) {
++      if (generations.get(sessionId) !== generation) return;
++      generations.delete(sessionId);
++      emitExit(sessionId, exitCode, signal, message);
++    }
+ 
+     for (const candidate of candidates) {
+       let pty = null;
+@@ -666,14 +718,14 @@ function createTerminalSessionManager(options = {}) {
+           shell,
+           token,
+           unread: false,
+-          output: "",
++          output: createOutputReplay(),
+           outputSequence: 0,
+           workspaceInstanceId,
+         });
+ 
+-        pty.onData((data) => emitData(sessionId, data));
++        pty.onData(onData);
+         pty.onExit((event) => {
+-          emitExit(sessionId, event?.exitCode, event?.signal);
++          onExit(event?.exitCode, event?.signal);
+         });
+ 
+         return {
+@@ -728,10 +780,12 @@ function createTerminalSessionManager(options = {}) {
+       const message = error instanceof Error ? error.message : String(error);
+       logger?.(`terminal:${sessionId}:pipe-spawn-failed ${message}`);
+       const friendlyMessage = `无法启动终端：${message}`;
++      if (token) tokenToSession.delete(token);
+       // Defer the event emission so the caller can attach listeners first.
+       setImmediate(() => {
++        if (generations.get(sessionId) !== generation) return;
+         emitData(sessionId, `\r\n${friendlyMessage}\r\n`);
+-        emitExit(sessionId, 1, null, message);
++        onExit(1, null, message);
+       });
+       return {
+         backend: "pipe",
+@@ -758,22 +812,24 @@ function createTerminalSessionManager(options = {}) {
+       shell,
+       token,
+       unread: false,
+-      output: "",
++      output: createOutputReplay(),
+       outputSequence: 0,
+       workspaceInstanceId,
+     });
+ 
+-    child.stdout?.on("data", (data) => emitData(sessionId, data));
+-    child.stderr?.on("data", (data) => emitData(sessionId, data));
++    // 两条流独立解码，跨包的中文和 emoji 不应变成替换字符。
++    for (const stream of [child.stdout, child.stderr]) {
++      stream?.setEncoding("utf8");
++      stream?.on("data", onData);
++    }
+     child.once("error", (error) => {
+       const message = error instanceof Error ? error.message : String(error);
+       logger?.(`terminal:${sessionId}:error ${message}`);
+-      emitData(sessionId, `\r\nFailed to start shell: ${message}\r\n`);
+-      emitExit(sessionId, 1, null, message);
+-    });
+-    child.once("exit", (exitCode, signal) => {
+-      emitExit(sessionId, exitCode, signal);
++      onData(`\r\nFailed to start shell: ${message}\r\n`);
++      onExit(1, null, message);
+     });
++    // exit 只表示子进程已结束，close 才保证 stdout/stderr 已排空。
++    child.once("close", onExit);
+ 
+     return {
+       agentKind: null,
+@@ -875,7 +931,7 @@ function createTerminalSessionManager(options = {}) {
+       // ptyPackage is null for pipe sessions; it lets the UI and bug reports
+       // distinguish "real ConPTY via node-pty" from a silent pipe fallback.
+       ptyPackage: session.ptyPackage ?? null,
+-      output: session.output ?? "",
++      output: session.output.snapshot(),
+       outputSequence: session.outputSequence ?? 0,
+       rows: session.rows ?? DEFAULT_ROWS,
+       shell: session.shell,
+diff --git a/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.property.test.ts b/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.property.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..522f027c368fa97269fa867c5907c1219f0ffa4b
+--- /dev/null
++++ b/apps/electron/src/main/lib/terminal-workbench/terminal-session-manager.property.test.ts
+@@ -0,0 +1,154 @@
++import { describe, expect, test } from 'bun:test'
++import { EventEmitter } from 'node:events'
++import { PassThrough } from 'node:stream'
++import { createTerminalSessionManager } from './terminal-session-manager.cjs'
++
++interface DataEvent {
++  sessionId: string
++  sequence: number
++  data: string
++}
++
++interface ExitEvent {
++  sessionId: string
++  exitCode: number | null
++  output: string
++  outputSequence: number
++}
++
++class FakePty extends EventEmitter {
++  onData(handler: (data: string) => void) { this.on('data', handler) }
++  onExit(handler: (event: { exitCode: number }) => void) { this.on('exit', handler) }
++  kill() { this.emit('kill') }
++}
++
++function generator(seed: number) {
++  return (limit: number) => {
++    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0
++    return seed % limit
++  }
++}
++
++describe('终端回放与进程隔离的性质', () => {
++  test('任意分块、切页和回放后，实时流不丢字，历史恰好是最近 200000 个 UTF-16 码元', () => {
++    const cap = 200_000
++    for (let seed = 1; seed <= 12; seed++) {
++      const rnd = generator(seed)
++      const pty = new FakePty()
++      const manager = createTerminalSessionManager({ ptyBackend: { spawn: () => pty } })
++      const { id } = manager.createSession()
++      const events: DataEvent[] = []
++      const exits: ExitEvent[] = []
++      manager.onData((event: DataEvent) => events.push(event))
++      manager.onExit((event: ExitEvent) => exits.push(event))
++      const symbol = '中文🧪\u001b[31mℤ\u001b[0m\r\n'
++      const expected = symbol.repeat(Math.ceil((cap * 4 + seed) / symbol.length))
++      let cursor = 0
++      let sequence = 0
++      const push = (length: number) => {
++        const data = expected.slice(cursor, cursor + length)
++        cursor += data.length
++        pty.emit('data', data)
++        expect(events.at(-1)).toEqual({ sessionId: id, data, sequence: ++sequence })
++      }
++      const verify = () => {
++        const [record] = manager.listSessions()
++        expect(record?.outputSequence).toBe(sequence)
++        expect(record?.output).toBe(expected.slice(Math.max(0, cursor - cap), cursor))
++      }
++      verify()
++      push(0)
++      push(1)
++      push(cap - 2)
++      verify()
++      push(1)
++      verify()
++      push(1)
++      verify()
++      // 一批细碎进度更新后，定期模拟关闭并重新打开终端面板。
++      for (let i = 0; i < 512; i++) push(1 + rnd(64))
++      while (cursor < cap * 2) {
++        push(1 + rnd(8500))
++        if (rnd(7) === 0) verify()
++      }
++      verify()
++      push(cap + rnd(cap))
++      verify()
++      push(expected.length)
++      verify()
++      pty.emit('exit', { exitCode: seed })
++      expect(events.map(event => event.data).join('')).toBe(expected)
++      expect(exits).toHaveLength(1)
++      expect(exits[0]?.output).toBe(expected.slice(-cap))
++      expect(exits[0]?.outputSequence).toBe(sequence)
++      expect(exits[0]?.exitCode).toBe(seed)
++      expect(manager.getEndedSession(id)?.output).toBe(expected.slice(-cap))
++      expect(manager.listSessions()).toHaveLength(0)
++    }
++  })
++
++  test('取消后复用同一 ID：旧输出和迟到的退出不能污染或结束新会话', () => {
++    const rnd = generator(1123)
++    const sessions: FakePty[] = []
++    const removed: string[] = []
++    const manager = createTerminalSessionManager({
++      ptyBackend: { spawn: () => { const pty = new FakePty(); sessions.push(pty); return pty } },
++      onSessionRemoved: (id: string) => removed.push(id),
++    })
++    const events: DataEvent[] = []
++    const exits: ExitEvent[] = []
++    manager.onData((event: DataEvent) => events.push(event))
++    manager.onExit((event: ExitEvent) => exits.push(event))
++    const sessionId = 'reuse'
++    for (let i = 0; i < 40; i++) {
++      manager.createSession({ sessionId })
++      manager.kill(sessionId)
++    }
++    manager.createSession({ sessionId })
++    const latest = sessions.pop()!
++    while (sessions.length) {
++      const old = sessions.splice(rnd(sessions.length), 1)[0]!
++      old.emit('data', 'stale')
++      old.emit('exit', { exitCode: rnd(128) })
++    }
++    latest.emit('data', 'new')
++    expect(events).toEqual([{ sessionId, sequence: 1, data: 'new' }])
++    expect(exits).toHaveLength(0)
++    expect(manager.listSessions()[0]?.output).toBe('new')
++    latest.emit('exit', { exitCode: 9 })
++    latest.emit('exit', { exitCode: 0 })
++    expect(exits).toHaveLength(1)
++    expect(exits[0]?.exitCode).toBe(9)
++    expect(removed).toHaveLength(41)
++  })
++
++  test('回退到管道时，任意字节边界拆分 UTF-8：两条流独立解码，exit 后尾包在 close 前交付', async () => {
++    const data = Buffer.from('汉字😀\r\n')
++    const err = Buffer.from('错误𝛑')
++    for (let split = 1; split < data.length; split++) {
++      const stdout = new PassThrough()
++      const stderr = new PassThrough()
++      const child = Object.assign(new EventEmitter(), { stdout, stderr })
++      const manager = createTerminalSessionManager({ ptyBackend: null, spawnProcess: () => child })
++      const { id } = manager.createSession()
++      const events: DataEvent[] = []
++      const exits: ExitEvent[] = []
++      manager.onData((event: DataEvent) => events.push(event))
++      manager.onExit((event: ExitEvent) => exits.push(event))
++      stdout.write(data.subarray(0, split))
++      stderr.write(err.subarray(0, 2))
++      child.emit('exit', 7, null)
++      expect(exits).toHaveLength(0)
++      stdout.end(data.subarray(split))
++      stderr.end(err.subarray(2))
++      await new Promise<void>(resolve => setImmediate(resolve))
++      child.emit('close', 7, null)
++      expect(events.map(event => event.data).join('')).toBe('汉字😀\r\n错误𝛑')
++      expect(events.map(event => event.sequence)).toEqual(events.map((_, i) => i + 1))
++      expect(exits).toHaveLength(1)
++      expect(exits[0]?.exitCode).toBe(7)
++      expect(manager.getEndedSession(id)?.output).toBe('汉字😀\r\n错误𝛑')
++      expect(exits[0]?.outputSequence).toBe(events.length)
++    }
++  })
++})

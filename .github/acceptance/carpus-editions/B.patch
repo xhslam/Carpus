@@ -1,0 +1,474 @@
+diff --git a/apps/electron/src/main/lib/agent-send-outbox-recovery.ts b/apps/electron/src/main/lib/agent-send-outbox-recovery.ts
+index 40bebf8..5ced630 100644
+--- a/apps/electron/src/main/lib/agent-send-outbox-recovery.ts
++++ b/apps/electron/src/main/lib/agent-send-outbox-recovery.ts
+@@ -17,13 +17,20 @@ export class AgentSendOutboxRecovery {
+   private acknowledge(sessionId: string): ReadonlySet<string> {
+     // 先确认会话与日志有效；历史读取错误时不得清理或继续发送。
+     this.options.outbox.list(sessionId)
++    return this.reconcileValidatedLog(sessionId)
++  }
++
++  private reconcileValidatedLog(sessionId: string): ReadonlySet<string> {
+     const ids = this.options.readAcceptedIds(sessionId)
+     this.options.outbox.acknowledge(sessionId, ids)
+     return ids
+   }
+ 
+   list(sessionId: string): AgentSendOutboxEntry[] {
+-    this.acknowledge(sessionId)
++    // 打开会话时即使没有草稿也会轮询。先验证日志；空日志没有待核对 ID，
++    // 不再为只读展示同步扫描整个 JSONL。发送和重试仍必须严格验证历史。
++    if (this.options.outbox.list(sessionId).length === 0) return []
++    this.reconcileValidatedLog(sessionId)
+     const queued = this.options.queuedIds(sessionId)
+     const busy = this.options.isBusy(sessionId)
+     return this.options.outbox.list(sessionId).filter((entry) => !queued.has(entry.id) && !(busy && entry.status === 'pending'))
+diff --git a/apps/electron/src/main/lib/agent-session-manager.ts b/apps/electron/src/main/lib/agent-session-manager.ts
+index 42e1893..2b93b83 100644
+--- a/apps/electron/src/main/lib/agent-session-manager.ts
++++ b/apps/electron/src/main/lib/agent-session-manager.ts
+@@ -8,7 +8,7 @@
+  * 会话索引与消息使用独立 JSON/JSONL 文件持久化。
+  */
+ 
+-import { readFileSync, appendFileSync, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, statSync, type WriteStream } from 'node:fs'
++import { readFileSync, appendFileSync, openSync, closeSync, readSync, fstatSync, type Stats, existsSync, mkdirSync, unlinkSync, readdirSync, createReadStream, createWriteStream, statSync, type WriteStream } from 'node:fs'
+ import { createInterface } from 'node:readline'
+ import { readJsonlSnapshot } from './read-jsonl-snapshot'
+ import { writeJsonFileAtomic, writeTextFileAtomic, readJsonFileSafe } from './safe-file'
+@@ -261,37 +261,37 @@ function migrateRetiredClaudeRuntime(index: AgentSessionsIndex): boolean {
+  * 重度使用后索引可达数 MB（实测 3600 个会话约 6.4MB），单次 JSON.parse 约 11ms。
+  * 一轮 Agent 会多次读写索引，累计上百毫秒全部同步阻塞主进程，而键盘事件需要经主进程
+  * IPC 转发到 renderer，因此表现为“renderer 内无长任务但输入延迟尖尖”。
+- * 用 mtime+size 校验缓存：既避免重复解析，也允许测试与外部直接改写索引文件后被正确感知。
++ * 索引和只读视图共享同一个生命周期。仅凭时间和长度无法识别等长原子替换或配置根切换。
+  */
+-let indexCache: { data: AgentSessionsIndex; mtimeMs: number; size: number } | null = null
++interface SessionIndexCache {
++  path: string
++  stat: Stats
++  data: AgentSessionsIndex
++  all?: AgentSessionMeta[]
++  active?: AgentSessionMeta[]
++  archived?: AgentSessionMeta[]
++  archivedCount?: number
++  lastLookup?: AgentSessionMeta
++}
+ 
+-/** 按当前索引文件状态记录缓存；stat 失败时丢弃缓存而不是保留可疑数据。 */
+-function cacheIndex(data: AgentSessionsIndex): void {
+-  try {
+-    const stat = statSync(getAgentSessionsIndexPath())
+-    indexCache = { data, mtimeMs: stat.mtimeMs, size: stat.size }
+-  } catch {
+-    indexCache = null
+-  }
++let indexCache: SessionIndexCache | undefined
++
++function sameVersion(a: Stats, b: Stats): boolean {
++  return a.dev === b.dev && a.ino === b.ino && a.size === b.size
++    && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
++}
++
++function indexStat(path: string): Stats | undefined {
++  try { return statSync(path) } catch { return undefined }
+ }
+ 
+-/**
+- * 读取会话索引文件
+- */
+ function readIndex(): AgentSessionsIndex {
+   const indexPath = getAgentSessionsIndexPath()
+-
+-  if (indexCache) {
+-    try {
+-      const stat = statSync(indexPath)
+-      if (indexCache.mtimeMs === stat.mtimeMs && indexCache.size === stat.size) {
+-        return indexCache.data
+-      }
+-    } catch {
+-      indexCache = null
+-    }
++  const before = indexStat(indexPath)
++  if (before && indexCache?.path === indexPath && sameVersion(indexCache.stat, before)) {
++    return indexCache.data
+   }
+-
++  indexCache = undefined
+   const data = readJsonFileSafe<AgentSessionsIndex>(indexPath)
+   if (data) {
+     const permissionModeMigrated = migrateLegacyPermissionMode(data)
+@@ -311,7 +311,9 @@ function readIndex(): AgentSessionsIndex {
+         console.log('[Agent 会话] 已将历史 Claude 会话迁移为 Pi transcript-only 会话')
+       }
+     } else {
+-      cacheIndex(data)
++      // 读取途中可能外部替换或触发 .tmp/.bak 恢复，不把旧数据绑定到新版本。
++      const after = indexStat(indexPath)
++      if (before && after && sameVersion(before, after)) indexCache = { path: indexPath, stat: after, data }
+     }
+     return data
+   }
+@@ -326,52 +328,65 @@ function readIndex(): AgentSessionsIndex {
+  * 写入会话索引文件
+  */
+ function writeIndex(index: AgentSessionsIndex): void {
++  // 调用方可能已修改缓存对象。先失效，避免写入失败时把未提交内容泄漏到后续读取/写回。
++  indexCache = undefined
+   const indexPath = getAgentSessionsIndexPath()
+-
+   try {
+     writeJsonFileAtomic(indexPath, index)
+-    cacheIndex(index)
++    const stat = indexStat(indexPath)
++    if (stat) indexCache = { path: indexPath, stat, data: index }
+   } catch (error) {
+     console.error('[Agent 会话] 写入索引文件失败:', error)
+     throw new Error('写入 Agent 会话索引失败')
+   }
+ }
+ 
+-/** 按最近更新时间排序会话副本，避免修改索引数组本身。 */
+-function sortSessionsByUpdatedAtDesc(sessions: AgentSessionMeta[]): AgentSessionMeta[] {
+-  return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt)
++function visibleArchive(session: AgentSessionMeta): boolean {
++  return !!session.archived && !session.isDraft
++}
++
++/** 同一版索引的各视图只在被请求时排序一次；不给调用方可重排内部数组的引用。 */
++function listSessionView(view: 'all' | 'active' | 'archived'): AgentSessionMeta[] {
++  const { sessions } = readIndex()
++  const cached = indexCache?.[view]
++  if (cached) return cached.slice()
++  const rows = view === 'all' ? sessions.slice()
++    : sessions.filter(view === 'archived' ? visibleArchive : (session) => !session.archived)
++  rows.sort((a, b) => b.updatedAt - a.updatedAt)
++  if (!indexCache) return rows
++  indexCache[view] = rows
++  return rows.slice()
+ }
+ 
+-/** 获取所有会话（按 updatedAt 降序） */
+ export function listAgentSessions(): AgentSessionMeta[] {
+-  const index = readIndex()
+-  return sortSessionsByUpdatedAtDesc(index.sessions)
++  return listSessionView('all')
+ }
+ 
+-/** 获取未归档会话，供侧栏 active 视图按需读取。 */
+ export function listActiveAgentSessions(): AgentSessionMeta[] {
+-  const index = readIndex()
+-  return sortSessionsByUpdatedAtDesc(index.sessions.filter((session) => !session.archived))
++  return listSessionView('active')
+ }
+ 
+-/** 获取归档会话，只有用户进入归档视图时才调用。 */
+ export function listArchivedAgentSessions(): AgentSessionMeta[] {
+-  const index = readIndex()
+-  return sortSessionsByUpdatedAtDesc(index.sessions.filter((session) => session.archived && !session.isDraft))
++  return listSessionView('archived')
+ }
+ 
+-/** 获取归档数量，不把归档会话元数据传到 renderer。 */
++/** 只取数量时不构建归档视图。 */
+ export function countArchivedAgentSessions(): number {
+-  const index = readIndex()
+-  return index.sessions.reduce((count, session) => count + (session.archived && !session.isDraft ? 1 : 0), 0)
++  const { sessions } = readIndex()
++  const count = indexCache?.archived?.length ?? indexCache?.archivedCount
++  if (count !== undefined) return count
++  const total = sessions.reduce((sum, s) => sum + Number(visibleArchive(s)), 0)
++  if (indexCache) indexCache.archivedCount = total
++  return total
+ }
+ 
+-/**
+- * 获取单个会话的元数据
+- */
+ export function getAgentSessionMeta(id: string): AgentSessionMeta | undefined {
+-  const index = readIndex()
+-  return index.sessions.find((s) => s.id === id)
++  const { sessions } = readIndex()
++  // 同一轮命令常反复查询同一会话，避免每次写入后再为全量 ID 建表。
++  if (indexCache?.lastLookup?.id === id) return indexCache.lastLookup
++  const row = sessions.find((s) => s.id === id)
++  if (indexCache) indexCache.lastLookup = row
++  return row
+ }
+ 
+ /** 缺少标记的存量会话必须保持升级前的私有 workbench cwd。 */
+@@ -507,6 +522,25 @@ export function getAgentSessionMessages(id: string): AgentMessage[] {
+   }
+ }
+ 
++/**
++ * 合法 JSONL 最后一行可缺换行。用同一追加文件描述符检查尾字节并一次写入，
++ * 避免把两条合法消息粘成坏行；崩溃留下的残行也只隔离、不删除或修饰。
++ */
++function appendJsonl(path: string, payload: string): void {
++  const fd = openSync(path, 'a+')
++  try {
++    const { size } = fstatSync(fd)
++    if (size > 0) {
++      const tail = Buffer.allocUnsafe(1)
++      if (readSync(fd, tail, 0, 1, size - 1) !== 1) throw new Error('读取会话末尾失败，已暂停写入')
++      if (tail[0] !== 0x0a) payload = '\n' + payload
++    }
++    appendFileSync(fd, payload, 'utf8')
++  } finally {
++    closeSync(fd)
++  }
++}
++
+ /**
+  * 追加一条消息到会话的 JSONL 文件
+  */
+@@ -518,7 +552,7 @@ export function appendAgentMessage(id: string, message: AgentMessage): void {
+ 
+   try {
+     const line = JSON.stringify(message) + '\n'
+-    appendFileSync(filePath, line, 'utf-8')
++    appendJsonl(filePath, line)
+ 
+     // 追加消息时更新 updatedAt，若已归档则自动恢复活跃
+     const index = readIndex()
+@@ -562,7 +596,7 @@ export function appendSDKMessages(id: string, messages: SDKMessage[]): void {
+     for (const message of messages) {
+       payload += serializeSDKMessageForStorage(message) + '\n'
+     }
+-    appendFileSync(filePath, payload, 'utf-8')
++    appendJsonl(filePath, payload)
+   } catch (error) {
+     console.error(`[Agent 会话] 追加 SDKMessage 失败 (${id}):`, error)
+     throw new Error('追加 SDKMessage 失败')
+@@ -1341,12 +1375,10 @@ export function cleanupStaleAttachedPaths(): number {
+ export async function searchAgentSessionMessages(query: string): Promise<AgentMessageSearchResult[]> {
+   if (!query || query.length < 2) return []
+ 
+-  const index = readIndex()
+   const results: AgentMessageSearchResult[] = []
+   let matchedSessionCount = 0
+ 
+-  const sortedSessions = [...index.sessions].sort((a, b) => b.updatedAt - a.updatedAt)
+-  for (const session of sortedSessions) {
++  for (const session of listAgentSessions()) {
+     if (matchedSessionCount >= MAX_SEARCH_SESSIONS) break
+ 
+     const filePath = getAgentSessionMessagesPath(session.id)
+@@ -1596,9 +1628,8 @@ export async function searchAgentSessionReferences(input: AgentSessionReferenceS
+     listAgentWorkspaces().map((workspace) => [workspace.id, workspace]),
+   )
+ 
+-  const candidates = listAgentSessions()
++  const candidates = listActiveAgentSessions()
+     .filter((session) => !workspaceId || session.workspaceId === workspaceId)
+-    .filter((session) => !session.archived)
+     .filter((session) => session.id !== input?.excludeSessionId)
+ 
+   const results: AgentSessionReferenceSearchResult[] = []
+diff --git a/apps/electron/src/main/lib/agent-storage-properties.test.ts b/apps/electron/src/main/lib/agent-storage-properties.test.ts
+new file mode 100644
+index 0000000..3696b7d
+--- /dev/null
++++ b/apps/electron/src/main/lib/agent-storage-properties.test.ts
+@@ -0,0 +1,199 @@
++import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
++import { tmpdir } from 'node:os'
++import { join } from 'node:path'
++import type { AgentSendOutboxEntry, AgentSessionMeta, SDKUserMessage } from '@carpus/shared'
++import * as paths from './config-paths'
++import * as sessions from './agent-session-manager'
++import { AgentSendOutbox, readPersistedOutboxUserIds } from './agent-send-outbox'
++import { AgentSendOutboxRecovery } from './agent-send-outbox-recovery'
++
++let root: string
++let previous: string | undefined
++beforeEach(() => {
++  root = mkdtempSync(join(tmpdir(), 'carpus-storage-props-'))
++  previous = paths.setConfigHomeForTest(root)
++})
++afterEach(() => {
++  paths.setConfigHomeForTest(previous)
++  rmSync(root, { recursive: true, force: true })
++})
++
++const meta = (id: string): AgentSessionMeta => ({ id, title: id, workspaceId: 'w', createdAt: 1, updatedAt: 1 })
++const user = (uuid: string): SDKUserMessage => ({
++  type: 'user', uuid, message: { content: [{ type: 'text', text: '🚀分行\n汉字\r\n' + uuid }] }, parent_tool_use_id: null,
++})
++
++function seed(records: AgentSessionMeta[], path = paths.getAgentSessionsIndexPath()) {
++  writeFileSync(path, JSON.stringify({ version: 2, openAIThinkingDefaultEnabledMigrationCompleted: true, sessions: records }))
++  return path
++}
++
++function checkViews(records: AgentSessionMeta[]) {
++  const sorted = records.slice().sort((a, b) => b.updatedAt - a.updatedAt)
++  const archived = sorted.filter((s) => s.archived && !s.isDraft)
++  expect(sessions.listAgentSessions()).toEqual(sorted)
++  expect(sessions.listActiveAgentSessions()).toEqual(sorted.filter((s) => !s.archived))
++  expect(sessions.countArchivedAgentSessions()).toBe(archived.length)
++  expect(sessions.listArchivedAgentSessions()).toEqual(archived)
++  expect(sessions.countArchivedAgentSessions()).toBe(archived.length)
++  for (const id of new Set([...records.map((s) => s.id), 'missing'])) {
++    expect(sessions.getAgentSessionMeta(id)).toEqual(records.find((s) => s.id === id))
++  }
++}
++
++describe('Given 会话存储的磁盘真值与派生视图', () => {
++  test('When 穷举归档、草稿、置顶、星标和时间并列 Then 排序稳定、草稿不被误归档、重读与磁盘一致', () => {
++    const records = Array.from({ length: 32 }, (_, bits) => ({
++      ...meta('s-' + bits), archived: !!(bits & 1), isDraft: !!(bits & 2),
++      pinned: !!(bits & 4), starred: !!(bits & 8), updatedAt: bits & 16 ? Date.now() : 1,
++      piEntryBindings: { original: 'entry-' + bits },
++    }))
++    const file = seed(records)
++    checkViews(records)
++    sessions.listAgentSessions().reverse()
++    sessions.listActiveAgentSessions().splice(0)
++    sessions.listArchivedAgentSessions().pop()
++    checkViews(records)
++    expect(sessions.autoArchiveAgentSessions(1)).toBe(2)
++    for (const s of records) if (!s.isDraft && !s.pinned && s.updatedAt === 1) s.archived = true
++    for (const s of records.filter((s) => s.archived && !s.isDraft)) {
++      s.starred = !s.starred
++      sessions.updateAgentSessionMeta(s.id, { starred: s.starred })
++    }
++    checkViews(records)
++    expect(JSON.parse(readFileSync(file, 'utf8')).sessions).toEqual(records)
++  })
++
++  test('When 配置根切换或索引等长等时间原子替换 Then 绝不沿用另一份会话和绑定', () => {
++    for (const home of ['A', 'B']) {
++      const dir = join(root, home)
++      mkdirSync(dir)
++      paths.setConfigHomeForTest(dir)
++      const file = paths.getAgentSessionsIndexPath()
++      for (const variant of ['1', '2']) {
++        const id = home + variant
++        const records = [{ ...meta(id), piEntryBindings: { bound: id } }, { ...meta(id), title: 'duplicate' }]
++        const next = seed(records, file + '.next')
++        utimesSync(next, 1700000000, 1700000000)
++        renameSync(next, file)
++        checkViews(records)
++      }
++    }
++  })
++
++  test('When 更新、删除、归档原子写入分别失败 Then 后续读取和重试不能夹带未提交的变更', () => {
++    const records = [meta('a'), meta('b')]
++    const file = seed(records)
++    checkViews(records)
++    const before = readFileSync(file)
++    mkdirSync(file + '.tmp') // 真实写入失败，不依赖 chmod 或 mock
++    for (const operation of [
++      () => sessions.updateAgentSessionMeta('a', { title: 'not persisted' }),
++      () => sessions.deleteAgentSession('a'),
++      () => sessions.autoArchiveAgentSessions(1),
++    ]) {
++      expect(operation).toThrow('写入 Agent 会话索引失败')
++      expect(readFileSync(file)).toEqual(before)
++      checkViews(records)
++    }
++    rmSync(file + '.tmp', { recursive: true })
++    sessions.updateAgentSessionMeta('b', { starred: true })
++    expect(JSON.parse(readFileSync(file, 'utf8')).sessions).toEqual([records[0], { ...records[1], starred: true }])
++  })
++
++  test('When 新旧格式交错追写多字节、空白、缺失换行的记录 Then 保留全部原字节和消息顺序', async () => {
++    const id = 'tail'
++    seed([meta(id)])
++    const file = paths.getAgentSessionMessagesPath(id)
++    const old = { role: 'user' as const, id: 'legacy', content: '旧消息\n💡', createdAt: 1 }
++    for (const initial of [user('first'), old]) for (const ending of ['', ' ', '\r', '\n', '\r\n', '\n\n']) {
++      for (const mode of ['sdk', 'legacy']) {
++        const prefix = JSON.stringify(initial) + ending
++        writeFileSync(file, prefix)
++        const added = mode === 'sdk' ? [user('new-1'), user('new-2')] : [old]
++        if (mode === 'sdk') sessions.appendSDKMessages(id, [user('new-1'), user('new-2')])
++        else sessions.appendAgentMessage(id, old)
++        const raw = readFileSync(file, 'utf8')
++        expect(raw.startsWith(prefix)).toBeTrue()
++        expect(raw.split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l))).toEqual([initial, ...added])
++        expect(await sessions.readAgentSessionSDKMessagesForDisplay(id)).toEqual(sessions.getAgentSessionSDKMessages(id))
++        expect(sessions.getAgentSessionSDKMessages(id)).toHaveLength(1 + added.length)
++      }
++    }
++    writeFileSync(file, '{"type":"user"')
++    sessions.appendSDKMessages(id, [user('after-crash')])
++    expect(readFileSync(file, 'utf8')).toBe('{"type":"user"\n' + JSON.stringify(user('after-crash')) + '\n')
++    expect(() => readPersistedOutboxUserIds(file)).toThrow()
++  })
++
++  test('When 删除进行中或索引已移除 Then 任意迟到 SDK 与旧格式输出不能复活会话', () => {
++    for (const deleting of [false, true]) {
++      const id = 'late-' + deleting
++      seed(deleting ? [meta(id)] : [])
++      if (deleting) sessions.markAgentSessionDeleting(id)
++      for (let n = 1; n <= 4; ++n) {
++        sessions.appendSDKMessages(id, Array.from({ length: n }, (_, i) => user(String(i))))
++        sessions.appendAgentMessage(id, { role: 'user', content: '迟到', id, createdAt: n })
++        expect(existsSync(paths.getAgentSessionMessagesPath(id))).toBeFalse()
++      }
++    }
++  })
++})
++
++function recoveryFixture() {
++  const log = join(root, 'outbox.json')
++  const history = join(root, 'history.jsonl')
++  const outbox = new AgentSendOutbox(() => log)
++  const state = { reads: 0, busy: false, queued: new Set<string>() }
++  const recovery = new AgentSendOutboxRecovery({
++    outbox,
++    readAcceptedIds: () => { ++state.reads; return readPersistedOutboxUserIds(history) },
++    isBusy: () => state.busy, queuedIds: () => state.queued, prepareRetryInput: (entry) => entry.input,
++  })
++  const entry: AgentSendOutboxEntry = {
++    sessionId: 's', id: 'x', status: 'pending', createdAt: 1,
++    draft: { text: '正文', html: '', attachments: [] },
++    input: { sessionId: 's', queueMessageId: 'x', userMessageUuid: 'x', channelId: 'c', userMessage: '正文', dispatch: 'now', startedAt: 5 },
++  }
++  return { entry, state, recovery, log, history }
++}
++
++describe('Given 持久化发送恢复，展示不能代替接管证据', () => {
++  test('When 日志缺失或合法为空 Then 只读检查不碰历史；发、重发、损坏日志均仍失败关闭', async () => {
++    const { entry, state, recovery, log, history } = recoveryFixture()
++    writeFileSync(history, '{broken')
++    for (const empty of [false, true]) {
++      if (empty) writeFileSync(log, '{"version":1,"entries":[]}')
++      const previousReads = state.reads
++      expect(recovery.list('s')).toEqual([])
++      expect(state.reads).toBe(previousReads)
++      expect(() => recovery.save(entry)).toThrow('损坏记录')
++      await expect(recovery.retry({ sessionId: 's', messageId: 'x' }, async () => ({ disposition: 'started' }))).rejects.toThrow('损坏记录')
++    }
++    for (const broken of ['{', '{}', '{"version":1,"entries":[null]}', '{"version":2,"entries":[]}']) {
++      writeFileSync(log, broken)
++      expect(() => recovery.list('s')).toThrow()
++      expect(readFileSync(log, 'utf8')).toBe(broken)
++    }
++  })
++
++  test('When 穷举接管、排队、运行、迟到失败与主动停止 Then 只凭同一用户 UUID 清理，重启不丢草稿', () => {
++    const { entry, state, recovery, log, history } = recoveryFixture()
++    for (let mask = 0; mask < 32; ++mask) {
++      const accepted = !!(mask & 1), queued = !!(mask & 2), busy = !!(mask & 4)
++      const stopped = !!(mask & 8), stale = !!(mask & 16)
++      state.busy = busy
++      state.queued = new Set(queued ? ['x'] : [])
++      writeFileSync(log, JSON.stringify({ version: 1, entries: [entry] }))
++      const proof = accepted ? user('x') : { type: 'assistant', uuid: 'x' }
++      writeFileSync(history, [proof, user('other')].map((record) => JSON.stringify(record)).join('\n'))
++      recovery.markRunFailed({ sessionId: 's', messageId: 'x', startedAt: stale ? 4 : 5, stoppedByUser: stopped })
++      const failed = !accepted && !queued && !stopped && !stale
++      expect(recovery.list('s').map((e) => e.id)).toEqual(!accepted && !queued && (!busy || failed) ? ['x'] : [])
++      const recovered = new AgentSendOutbox(() => log).list('s')
++      expect(recovered.map((e) => e.status)).toEqual(accepted ? [] : [failed ? 'failed' : 'pending'])
++      if (!accepted) expect(recovered[0]?.draft).toEqual(entry.draft)
++    }
++  })
++})
