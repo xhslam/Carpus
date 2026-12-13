@@ -72,15 +72,26 @@ const { randomUUID, createHash } = require('node:crypto')
     const child=spawn(exe,['--enable-logging=stderr','--use-mock-keychain','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port],{cwd:path.dirname(exe),env,stdio:'ignore',windowsHide:false})
     child.once('error',e=>{console.error(String(e));})
     live={child,server}
-    const target=await until('real installed Carpus window',async()=>{
+    let firstWindowMs, noted = false, selected
+    const target=await until('real installed Carpus main renderer',async()=>{
       if(child.exitCode!==null)throw Error('app exited '+child.exitCode)
       const pages=await json(server+'/json/list')
-      return pages.find(t=>t.type==='page'&&t.url?.startsWith('file:')&&t.webSocketDebuggerUrl)
-    })
-    const windowMs = performance.now()-started
-    await until('main composer ready',()=>pageEval(target,`typeof window.electronAPI?.getSettings==='function' && !!document.querySelector('.tiptap[contenteditable="true"], .ProseMirror[contenteditable="true"]')`),45000)
+      for (const t of pages.filter(t=>t.type==='page'&&t.url?.startsWith('file:')&&t.webSocketDebuggerUrl)){
+        firstWindowMs ??= performance.now()-started
+        const ui=await pageEval(t,`({root:!!document.querySelector('#root > *'),api:typeof window.electronAPI?.getSettings,composer:!!document.querySelector('.tiptap[contenteditable="true"], .ProseMirror[contenteditable="true"]'),text:document.body?.innerText?.slice(0,300),controls:[...document.querySelectorAll('button')].map(e=>e.getAttribute('title')||e.getAttribute('aria-label')||e.textContent.trim()).filter(Boolean).slice(0,25)})`).catch(()=>null)
+        if (ui?.api==='function'&&ui.root){
+          if(ui.composer)return t
+          if (!noted){noted=true;selected=t;console.log('CARPUS_INITIAL_UI '+JSON.stringify(ui));await screenshot(t,'initial-'+port+'.png').catch(()=>{})}
+          if (!live.composerNavigation && ui.controls.some(x=>x==='新建'||x==='New chat'||x==='新建会话')){
+            live.composerNavigation=true
+            await activate(t,`[...document.querySelectorAll('button')].find(e=>['新建','New chat','新建会话'].includes(e.getAttribute('title')||e.getAttribute('aria-label')||e.textContent.trim()))`)
+          }
+        }
+      }
+      return null
+    },55000).catch(async e=>{if(selected)await screenshot(selected,'missing-composer-'+port+'.png').catch(()=>{});throw e})
     const composerMs=performance.now()-started
-    return {target,windowMs,composerMs}
+    return {target,windowMs:firstWindowMs,composerMs}
   }
   async function close() {
     if(!live)return
@@ -98,7 +109,7 @@ const { randomUUID, createHash } = require('node:crypto')
     await fs.mkdir(project)
     await fs.writeFile(path.join(project,'fixture.cmd'), '@echo off\r\nfor /L %%i in (1,1,64) do @echo CARPUS_RECORD_%%i\r\necho CARPUS_DONE_'+nonce+'\r\n')
     for(const [name,dir] of [['profile',profile],['store',homeStore]]){
-      try{await fs.rename(dir,path.join(root,name+'-'+nonce))}catch(e){if(e.code!=='ENOENT')throw e}
+      try{await fs.rename(dir,dir+'-perf-'+nonce)}catch(e){if(e.code!=='ENOENT')throw e}
       await fs.mkdir(dir,{recursive:true})
     }
     await fs.writeFile(path.join(profile,'terminal-project-directories.json'),JSON.stringify({directories:[{path:project,canonicalPath:project}]}))
