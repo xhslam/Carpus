@@ -1,0 +1,152 @@
+'use strict'
+const a = require('node:assert/strict')
+const path = require('node:path')
+const fs = require('node:fs/promises')
+const { spawn } = require('node:child_process')
+const { performance } = require('node:perf_hooks')
+const { setTimeout: sleep } = require('node:timers/promises')
+const { randomUUID, createHash } = require('node:crypto')
+
+;(async () => {
+  a.equal(process.platform, 'win32')
+  a.equal(process.env.GITHUB_ACTIONS, 'true')
+  a.equal(process.env.GITHUB_REPOSITORY, 'xhslam/Carpus')
+  const root = path.resolve(process.env.RUNNER_TEMP, 'carpus-performance')
+  await fs.mkdir(root, { recursive:true })
+  const label = process.argv[2] || 'baseline'
+  a.match(label, /^(baseline|candidate)$/)
+  const exe = path.resolve(process.argv[3] || '')
+  const installer = path.resolve(process.argv[4] || '')
+  a.equal(path.basename(exe).toLowerCase(), 'carpus.exe')
+  const sha = createHash('sha256').update(await fs.readFile(installer)).digest('hex')
+  if (label === 'baseline') a.equal(sha, '854498bb05c5084051ae313f4c7d1a6e487eae2f0f539b5b9221d0511ef5c539')
+  const out = path.resolve(process.argv[5] || 'evidence')
+  await fs.mkdir(out, {recursive:true})
+  const env = {...process.env, ComSpec: path.join(process.env.SystemRoot,'System32','cmd.exe')}
+  for (const k of ['GH_TOKEN','GITHUB_TOKEN','NODE_OPTIONS','NODE_PATH','ELECTRON_RUN_AS_NODE','CARPUS_DEV','GAMMA_DEV','VITE_DEV_SERVER_URL','ELECTRON_RENDERER_URL']) delete env[k]
+  const profile = path.join(env.APPDATA,'Carpus')
+  const homeStore = path.join(env.USERPROFILE,'.carpus')
+  let seq = 0
+  function cdp(url, method, params={}) {
+    a.ok(new URL(url).hostname === '127.0.0.1' || new URL(url).hostname === 'localhost')
+    return new Promise((resolve,reject) => {
+      const ws = new WebSocket(url), id=++seq
+      let ended=false
+      const finish=(e,v) => {
+        if(ended) return
+        ended=true; clearTimeout(timer); ws.close(); e?reject(e):resolve(v)
+      }
+      const timer=setTimeout(()=>finish(new Error(method+' response timeout')),10000)
+      ws.onopen=()=>ws.send(JSON.stringify({id,method,params}))
+      ws.onerror=()=>finish(new Error(method+' socket error'))
+      ws.onclose=()=>finish(method==='Browser.close'?null:new Error(method+' socket closed'))
+      ws.onmessage=({data})=>{const r=JSON.parse(data);if(r.id===id)finish(r.error?new Error(JSON.stringify(r.error)):null,r.result)}
+    })
+  }
+  async function until(label, read, ms=40000) {
+    const end = performance.now()+ms
+    let last
+    while(performance.now()<end) {try{const r=await read();if(r)return r}catch(e){last=e.message} await sleep(70)}
+    throw new Error(label+' timed out'+(last?': '+last:''))
+  }
+  const json=async(url)=>{const r=await fetch(url,{signal:AbortSignal.timeout(1000)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+  const pageEval=async(t,expression)=>{
+    const r=await cdp(t.webSocketDebuggerUrl,'Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true})
+    if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text)
+    return r.result.value
+  }
+  const activate=async(t,where)=>{
+    const point=await until('visible click target',()=>pageEval(t,`(()=>{const e=${where};if(!e?.isConnected||e.disabled)return null;const r=e.getBoundingClientRect();return r.width>1&&r.height>1?{x:r.x+r.width/2,y:r.y+r.height/2}:null})()`))
+    await cdp(t.webSocketDebuggerUrl,'Input.dispatchMouseEvent',{type:'mousePressed',button:'left',clickCount:1,...point})
+    await cdp(t.webSocketDebuggerUrl,'Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,...point})
+  }
+  const screenshot=async(t,file)=>{
+    const r=await cdp(t.webSocketDebuggerUrl,'Page.captureScreenshot',{format:'png'})
+    await fs.writeFile(path.join(out,file),Buffer.from(r.data,'base64'))
+  }
+  let live=null, port
+  async function start() {
+    const started=performance.now()
+    port=19370+seq%100
+    const server='http://127.0.0.1:'+port
+    const child=spawn(exe,['--enable-logging=stderr','--use-mock-keychain','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port],{cwd:path.dirname(exe),env,stdio:'ignore',windowsHide:false})
+    child.once('error',e=>{console.error(String(e));})
+    live={child,server}
+    const target=await until('real installed Carpus window',async()=>{
+      if(child.exitCode!==null)throw Error('app exited '+child.exitCode)
+      const pages=await json(server+'/json/list')
+      return pages.find(t=>t.type==='page'&&t.url?.startsWith('file:')&&t.webSocketDebuggerUrl)
+    })
+    const windowMs = performance.now()-started
+    await until('main composer ready',()=>pageEval(target,`typeof window.electronAPI?.getSettings==='function' && !!document.querySelector('.tiptap[contenteditable="true"], .ProseMirror[contenteditable="true"]')`),45000)
+    const composerMs=performance.now()-started
+    return {target,windowMs,composerMs}
+  }
+  async function close() {
+    if(!live)return
+    const {child,server}=live
+    if(child.exitCode===null){
+      try{await cdp((await json(server+'/json/version')).webSocketDebuggerUrl,'Browser.close')}catch(e){if(child.exitCode===null)throw e}
+      await until('graceful exit',()=>child.exitCode!==null,20000)
+    }
+    a.equal(child.exitCode,0)
+    live=null
+  }
+  const rows=[]
+  for(let i=1;i<=3;i++){
+    const nonce=randomUUID().slice(0,8), project=path.join(root,'pty-'+nonce)
+    await fs.mkdir(project)
+    await fs.writeFile(path.join(project,'fixture.cmd'), '@echo off\r\nfor /L %%i in (1,1,64) do @echo CARPUS_RECORD_%%i\r\necho CARPUS_DONE_'+nonce+'\r\n')
+    for(const [name,dir] of [['profile',profile],['store',homeStore]]){
+      try{await fs.rename(dir,path.join(root,name+'-'+nonce))}catch(e){if(e.code!=='ENOENT')throw e}
+      await fs.mkdir(dir,{recursive:true})
+    }
+    await fs.writeFile(path.join(profile,'terminal-project-directories.json'),JSON.stringify({directories:[{path:project,canonicalPath:project}]}))
+    const sample={label,round:i,sha,result:'failed'}
+    let t
+    try {
+      const launch=await start();t=launch.target
+      sample.windowMs=launch.windowMs;sample.composerMs=launch.composerMs
+      const editor="document.querySelector('.tiptap[contenteditable=true], .ProseMirror[contenteditable=true]')"
+      await pageEval(t,`(()=>{const e=${editor}; e.focus(); e.addEventListener('input', ev=>{if(ev.isTrusted)window.__perfGotInput=true});return true})()`)
+      const typing=performance.now()
+      await cdp(t.webSocketDebuggerUrl,'Input.insertText',{text:'Carpus probe '+nonce})
+      await until('trusted input and visible text',()=>pageEval(t,`window.__perfGotInput && ${editor}.textContent.includes(${JSON.stringify(nonce)})`))
+      await pageEval(t,'new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true))))')
+      sample.trustedInputMs=performance.now()-typing
+      await screenshot(t,'composer-'+i+'.png')
+      const persistStarted=performance.now()
+      const session=await pageEval(t,`(async()=>{const api=window.electronAPI; await api.updateSettings({themeMode:'light'}); const s=await api.createAgentSession(${JSON.stringify('Carpus synthetic '+nonce)});return {id:s.id,title:s.title}})()`)
+      a.ok(session.id); a.equal(session.title,'Carpus synthetic '+nonce)
+      sample.sessionAndSettingsMs=performance.now()-persistStarted
+      await activate(t,`[...document.querySelectorAll('button')].find(e=>e.textContent.trim()==='Code'||e.getAttribute('title')==='Code'||e.getAttribute('aria-label')==='Code')`)
+      await activate(t,"document.querySelector('.terminal-focus__empty button')")
+      await activate(t,"document.querySelector('.terminal-project__recent')")
+      const pty=await until('real PTY backend',()=>pageEval(t,"window.electronAPI.terminalWorkbench.list().then(list=>list.find(x=>x.backend==='pty'&&x.status==='running'))"))
+      await until('native xterm widget',()=>pageEval(t,"!!document.querySelector('.xterm-helper-textarea')"))
+      await pageEval(t,`(()=>{window.__carPerfChunks=[];window.__carPerfExits=[]; const api=window.electronAPI.terminalWorkbench; api.onData(e=>window.__carPerfChunks.push(e));api.onExit(e=>window.__carPerfExits.push(e));return true})()`)
+      const begin=performance.now()
+      await pageEval(t,`window.electronAPI.terminalWorkbench.write(${JSON.stringify(pty.id)},'fixture.cmd\\r')`)
+      const text=await until('native command output intact',()=>pageEval(t,`window.__carPerfChunks.filter(x=>x.sessionId===${JSON.stringify(pty.id)}).map(x=>x.data).join('').includes(${JSON.stringify('CARPUS_DONE_'+nonce)})?window.__carPerfChunks.filter(x=>x.sessionId===${JSON.stringify(pty.id)}).map(x=>x.data).join(''):null`))
+      sample.ptyMs=performance.now()-begin
+      const observed=[...text.matchAll(/CARPUS_RECORD_(\d+)/g)].map(x=>Number(x[1]))
+      a.deepEqual(observed,Array.from({length:64},(_,j)=>j+1))
+      await screenshot(t,'terminal-'+i+'.png')
+      await pageEval(t,`window.electronAPI.terminalWorkbench.write(${JSON.stringify(pty.id)},'exit 9\\r')`)
+      const exit=await until('native terminal exit',()=>pageEval(t,`window.__carPerfExits.find(x=>x.sessionId===${JSON.stringify(pty.id)})`))
+      a.equal(exit.exitCode,9)
+      await close()
+      const opened=await start(); t=opened.target
+      const got=await pageEval(t,`(async()=>{const api=window.electronAPI;const s=await api.getAgentSession(${JSON.stringify(session.id)});return {id:s?.id,title:s?.title,theme:(await api.getSettings()).themeMode}})()`)
+      a.deepEqual(got,{...session,theme:'light'})
+      sample.result='passed'
+    } catch(error) {sample.error=String(error.stack??error); if(t)await screenshot(t,'failure-'+i+'.png').catch(()=>{})}
+    finally {
+      await close().catch(error=>{sample.result='failed';sample.closeError=String(error);live?.child.kill();live=null})
+      rows.push(sample)
+      console.log('CARPUS_PERF_RESULT '+JSON.stringify(sample))
+      await fs.writeFile(path.join(out,'result.json'),JSON.stringify(rows,null,2))
+    }
+  }
+  if(rows.some(x=>x.result!=='passed'))process.exitCode=1
+})().catch(e=>{console.error(e);process.exitCode=1})

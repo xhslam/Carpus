@@ -1,0 +1,43 @@
+name: Carpus official Windows installation performance
+on:
+  push:
+    branches: [verify/carpus-installed-perf-345]
+permissions:
+  contents: read
+jobs:
+  installed:
+    runs-on: windows-latest
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Download and install the exact official Carpus package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'Carpus-0.19.345-win-x64.exe'
+          $expected = '854498bb05c5084051ae313f4c7d1a6e487eae2f0f539b5b9221d0511ef5c539'
+          curl.exe -fsSL --retry 2 'https://github.com/xhslam/Carpus/releases/download/v0.19.345/Carpus-0.19.345-win-x64.exe' -o $installer
+          if ($LASTEXITCODE -ne 0) { throw 'Official download failed' }
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected) { throw 'Official checksum mismatch' }
+          $path = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $path) { throw 'Not a fresh disposable runner' }
+          $log = Join-Path $env:RUNNER_TEMP 'carpus-setup.log'
+          $p = Start-Process $installer -ArgumentList @('--silent','--log',$log) -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $exe = Join-Path $path 'current/Carpus.exe'
+          if (!(Test-Path $exe) -or !(Select-String -LiteralPath (Join-Path $path 'current/sq.version') -Pattern '<version>0\.19\.345</version>' -Quiet)) { throw 'Installed runtime is not exact baseline' }
+          "CARPUS_BASE_EXE=$exe" >> $env:GITHUB_ENV
+          "CARPUS_BASE_INSTALLER=$installer" >> $env:GITHUB_ENV
+      - name: Exercise the installed Electron application and native PTY
+        run: node .github/acceptance/installed-perf-baseline.cjs baseline "$env:CARPUS_BASE_EXE" "$env:CARPUS_BASE_INSTALLER" evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-v0.19.345-installed-baseline
+          path: evidence/
+          retention-days: 14
