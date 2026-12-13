@@ -72,7 +72,7 @@ const { randomUUID, createHash } = require('node:crypto')
     const child=spawn(exe,['--enable-logging=stderr','--use-mock-keychain','--remote-debugging-address=127.0.0.1','--remote-debugging-port='+port],{cwd:path.dirname(exe),env,stdio:'ignore',windowsHide:false})
     child.once('error',e=>{console.error(String(e));})
     live={child,server}
-    let firstWindowMs, noted = false, selected
+    let firstWindowMs, noted = false, selected, mainShellMs
     const target=await until('real installed Carpus main renderer',async()=>{
       if(child.exitCode!==null)throw Error('app exited '+child.exitCode)
       const pages=await json(server+'/json/list')
@@ -80,9 +80,10 @@ const { randomUUID, createHash } = require('node:crypto')
         firstWindowMs ??= performance.now()-started
         const ui=await pageEval(t,`({root:!!document.querySelector('#root > *'),api:typeof window.electronAPI?.getSettings,composer:!!document.querySelector('.tiptap[contenteditable="true"], .ProseMirror[contenteditable="true"]'),text:document.body?.innerText?.slice(0,300),controls:[...document.querySelectorAll('button')].map(e=>e.getAttribute('title')||e.getAttribute('aria-label')||e.textContent.trim()).filter(Boolean).slice(0,25)})`).catch(()=>null)
         if (ui?.api==='function'&&ui.root){
+          mainShellMs ??= performance.now()-started
           if(ui.composer)return t
           if (!noted){noted=true;selected=t;console.log('CARPUS_INITIAL_UI '+JSON.stringify(ui));await screenshot(t,'initial-'+port+'.png').catch(()=>{})}
-          if (!live.composerNavigation && ui.controls.some(x=>x==='新建'||x==='New chat'||x==='新建会话')){
+          if (mainShellMs>0 && !live.composerNavigation && ui.controls.some(x=>x==='新建'||x==='New chat'||x==='新建会话')){
             live.composerNavigation=true
             await activate(t,`[...document.querySelectorAll('button')].find(e=>['新建','New chat','新建会话'].includes(e.getAttribute('title')||e.getAttribute('aria-label')||e.textContent.trim()))`)
           }
@@ -91,7 +92,7 @@ const { randomUUID, createHash } = require('node:crypto')
       return null
     },55000).catch(async e=>{if(selected)await screenshot(selected,'missing-composer-'+port+'.png').catch(()=>{});throw e})
     const composerMs=performance.now()-started
-    return {target,windowMs:firstWindowMs,composerMs}
+    return {target,windowMs:firstWindowMs,mainShellMs,composerMs}
   }
   async function close() {
     if(!live)return
@@ -113,11 +114,15 @@ const { randomUUID, createHash } = require('node:crypto')
       await fs.mkdir(dir,{recursive:true})
     }
     await fs.writeFile(path.join(profile,'terminal-project-directories.json'),JSON.stringify({directories:[{path:project,canonicalPath:project}]}))
+    const channel='carpus-perf-local'
+    const model='gpt-4o-mini'
+    await fs.writeFile(path.join(homeStore,'settings.json'),JSON.stringify({agentChannelId:channel,agentModelId:model}))
+    await fs.writeFile(path.join(homeStore,'channels.json'),JSON.stringify({version:2,channels:[{id:channel,name:'Local perf fixture',provider:'openai',baseUrl:'http://127.0.0.1:1/v1',apiKey:'unused-synthetic',models:[{id:model,name:'Local fixture',enabled:true,source:'manual'}],enabled:true,createdAt:1,updatedAt:1}]}))
     const sample={label,round:i,sha,result:'failed'}
     let t
     try {
       const launch=await start();t=launch.target
-      sample.windowMs=launch.windowMs;sample.composerMs=launch.composerMs
+      sample.windowMs=launch.windowMs;sample.mainShellMs=launch.mainShellMs;sample.composerMs=launch.composerMs
       const editor="document.querySelector('.tiptap[contenteditable=true], .ProseMirror[contenteditable=true]')"
       await pageEval(t,`(()=>{const e=${editor}; e.focus(); e.addEventListener('input', ev=>{if(ev.isTrusted)window.__perfGotInput=true});return true})()`)
       const typing=performance.now()
