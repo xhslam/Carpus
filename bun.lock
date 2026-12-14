@@ -210,7 +210,7 @@
     },
     "packages/shared": {
       "name": "@carpus/shared",
-      "version": "0.1.138",
+      "version": "0.1.139",
       "devDependencies": {
         "typescript": "^5.0.0",
       },

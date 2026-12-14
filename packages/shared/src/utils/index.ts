@@ -38,6 +38,8 @@ export {
   isGpt61SolModel,
   isGpt61TerraModel,
   isGpt62Model,
+  isGpt63AstraModel,
+  GPT_6_3_ASTRA_MODEL_ID,
   isGpt6LunaFamily,
 } from './model-family'
 export { calculateContextUsageRatio } from './context-usage'

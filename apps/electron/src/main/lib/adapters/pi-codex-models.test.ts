@@ -168,6 +168,52 @@ describe('ChatGPT 订阅模型在线检测', () => {
       .rejects.toThrow('未找到指定的 ChatGPT (Codex) 模型: gpt-6.1-terra-preview')
   })
 
+  test('Given Pi 1.9 无法联网 When 选择 6.3 Astra Then 实际请求保留型号和 Max', async () => {
+    const id = 'gpt-6.3-astra'
+    const store = createStore()
+    const runtime = await createRuntime(store, () => new Response('unavailable', { status: 503 }))
+    const available = await refreshCodexModels(runtime)
+    expect(available.filter(model => model.id === id)).toHaveLength(1)
+    expect(available.find(model => model.id === id)?.thinkingLevelMap?.off).toBeNull()
+    const scopedSdk = {
+      ...sdk,
+      ModelRuntime: {
+        ...sdk.ModelRuntime,
+        create: async (options: Parameters<typeof sdk.ModelRuntime.create>[0]) =>
+          sdk.ModelRuntime.create({ ...options, modelsStore: store }),
+      } as typeof sdk.ModelRuntime,
+    }
+    const { model } = await buildCodexModel(scopedSdk, { model: id, codexOAuthCredentials: credentials })
+    expect(model).toMatchObject({ id, name: 'GPT-6.3 Astra', contextWindow: 272_000, maxTokens: 128_000 })
+    const tokenPayload = Buffer.from(JSON.stringify({
+      'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' },
+    })).toString('base64url')
+    for (const reasoning of [undefined, 'low', 'medium', 'high', 'xhigh', 'max'] as const) {
+      let payload: unknown
+      const result = await streamSimple(model, { messages: [] }, {
+        apiKey: `fixture.${tokenPayload}.fixture`, reasoning,
+        onPayload: (body) => {
+          payload = body
+          throw new Error('fixture-stop-before-network')
+        },
+      }).result()
+      expect(result.errorMessage).toContain('fixture-stop-before-network')
+      expect(payload).toMatchObject({ model: id, reasoning: { effort: reasoning ?? 'low' } })
+    }
+    for (const unknown of ['gpt-6.3-astra-preview', 'gpt-6.30-astra', 'gpt-6.3-astra-pro']) {
+      await expect(buildCodexModel(scopedSdk, { model: unknown, codexOAuthCredentials: credentials }))
+        .rejects.toThrow('未找到指定')
+    }
+  })
+
+  test('Given 在线 Astra 6.3 元数据 When 与内置回退合并 Then 保留上游上下文和推理能力', async () => {
+    const store = createStore()
+    const online = { ...latestModel, id: 'gpt-6.3-astra', contextWindow: 320_000, maxTokens: 96_000 }
+    const runtime = await createRuntime(store, () => Response.json({ models: [online] }, { headers: { 'last-modified': new Date('2099-01-01').toUTCString() } }))
+    const available = await refreshCodexModels(runtime)
+    expect(available.filter(model => model.id === online.id)).toEqual([online])
+  })
+
   for (const [id, name, contextWindow] of [
     ['gpt-6.2-astra', 'GPT-6.2 Astra', 272_000],
     ['gpt-6.2-sol', 'GPT-6.2 Sol', 500_000],
