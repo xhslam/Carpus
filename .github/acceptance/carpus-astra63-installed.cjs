@@ -5,6 +5,7 @@ const path = require('node:path')
 const http = require('node:http')
 const https = require('node:https')
 const net = require('node:net')
+const { zstdDecompressSync } = require('node:zlib')
 const { spawn } = require('node:child_process')
 const { createHash } = require('node:crypto')
 const { setTimeout: sleep } = require('node:timers/promises')
@@ -66,8 +67,11 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
     if(req.method!=='POST' || !/\/codex\/responses\b/.test(req.url)) {res.writeHead(404).end();return}
     try{
       assert.equal(req.headers.authorization,'Bearer '+fakeToken)
-      let raw=''; for await (const chunk of req) raw+=chunk
-      const body=JSON.parse(raw)
+      const chunks=[]; for await (const chunk of req) chunks.push(chunk)
+      const bytes=Buffer.concat(chunks)
+      const encoding=req.headers['content-encoding']??'identity'
+      assert.ok(['identity','zstd'].includes(encoding))
+      const body=JSON.parse((encoding==='zstd'?zstdDecompressSync(bytes):bytes).toString('utf8'))
       const lastUser = JSON.stringify(body.input?.filter(e=>e.role==='user').at(-1)??'')
       const selected = efforts.find(e=> lastUser.includes(prompt+' ['+e+']'))
       if(selected)requests.push({path:req.url,requested:selected,model:body.model,effort:body.reasoning?.effort})
@@ -84,7 +88,7 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
       res.writeHead(200,{'content-type':'text/event-stream','cache-control':'no-cache'})
       for(const event of events)res.write('event: '+event.type+'\ndata: '+JSON.stringify(event)+'\n\n')
       res.end()
-    }catch(e){res.writeHead(500).end('Unexpected fixture request');console.error('Fixture mismatch',e.name)}
+    }catch(e){res.writeHead(500).end('Unexpected fixture request');console.error('Fixture mismatch',e.name,req.headers['content-encoding']??'identity')}
   })
   const tlsPort=await listen(upstream)
   proxy=http.createServer((_req,res)=>res.writeHead(403).end())
