@@ -160,8 +160,17 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
     }
     await until('effort position '+effort,()=>evaluate(slider+'.getAttribute("aria-valuenow")==='+JSON.stringify(String(i))))
     if(i===4)await savePng('02-max-effort.png')
+    // The first outside click can be consumed by a Radix modal to dismiss it.
+    await key('Escape',27)
+    await sleep(150)
+    await key('Escape',27)
+    await until('popover closed before editing',()=>evaluate('!'+slider))
     await click(editor)
-    await cdp(t.webSocketDebuggerUrl,'Input.insertText',{text:prompt+' ['+effort+']'})
+    await evaluate(editor+'.focus()')
+    await until('editor has focus',()=>evaluate(editor+'.contains(document.activeElement)'))
+    const inputText=prompt+' ['+effort+']'
+    await cdp(t.webSocketDebuggerUrl,'Input.insertText',{text:inputText})
+    await until('trusted prompt is present',()=>evaluate(editor+'.innerText.includes('+JSON.stringify(inputText)+')'))
     await click(send)
     await until('actual OAuth request using '+effort,()=>requests.some(r=>r.requested===effort),50000)
     const rows=requests.filter(r=>r.requested===effort)
