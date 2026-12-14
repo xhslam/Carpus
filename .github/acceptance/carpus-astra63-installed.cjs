@@ -148,6 +148,8 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
       {type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code})
   }
   for(const [i,effort] of efforts.entries()){
+    const visible=await evaluate(`(()=>{const b=${reasoning};return !!(b&&b.getClientRects().length)})()`)
+    if(!visible)await click('document.querySelector(\'button[aria-label="更多工具"]\')')
     await click(reasoning)
     await until('exactly five reasoning levels',()=>evaluate(slider+'?.getAttribute("aria-valuemax")==="4"'))
     await evaluate(slider+'.focus()')

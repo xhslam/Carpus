@@ -1,0 +1,52 @@
+name: Carpus five-level exact installer retest
+on:
+  push:
+    branches: [verify/carpus-astra63-levels-retest]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: carpus-astra63-windows-test-installer
+          run-id: 49237901441
+          github-token: ${{ github.token }}
+          path: package
+      - name: Create local test server trust key
+        shell: bash
+        run: |
+          mkdir -p evidence
+          MSYS2_ARG_CONV_EXCL='*' openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '/CN=chatgpt.com' -addext subjectAltName=DNS:chatgpt.com -keyout evidence/fixture-key.pem -out evidence/fixture-cert.pem
+      - name: Verify, install and launch the exact tested Carpus binary
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'package/Carpus-0.19.347-win-x64.exe').Path
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash.ToLowerInvariant() -ne 'c850c01b57eda74aa99b0c8fae59d605c42bbee3c3ea94d73e7ea1924b22a463') { throw 'Installer hash mismatch' }
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Expected a clean disposable runner' }
+          $p = Start-Process $installer -ArgumentList '--silent' -Wait -PassThru
+          $exe = Join-Path $root 'current/Carpus.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Actual installer failed' }
+          if (!(Select-String -LiteralPath (Join-Path $root 'current/sq.version') -Pattern '<version>0[.]19[.]347</version>' -Quiet)) { throw 'Wrong installed version' }
+          node .github/acceptance/carpus-astra63-installed.cjs $exe $installer evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-astra63-reasoning-installed-proof
+          path: |
+            evidence/*.png
+            evidence/result.json
+            evidence/app.log
+          retention-days: 14
