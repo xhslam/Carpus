@@ -20,6 +20,8 @@ import {
   isGpt6SolFamily,
   isGpt61TerraModel,
   isGpt62Model,
+  isGpt63AstraModel,
+  GPT_6_3_ASTRA_MODEL_ID,
   isMimoV26Model,
   resolveReasoningCapability,
   resolveReasoningProfile,
@@ -376,6 +378,31 @@ function applyPiModelCapabilityOverrides(model: PiCatalogModel | undefined): PiC
 }
 
 const CODEX_MODEL_PATCHES: PiCatalogModelPatch[] = [
+  // Pi 1.9 尚未内置此型号；兼容回退对齐 Pi 1.10 Codex 目录。
+  // 只补齐当前 SDK 所需的协议能力，在线或缓存目录有值时原样保留。
+  {
+    id: GPT_6_3_ASTRA_MODEL_ID,
+    name: 'GPT-6.3 Astra',
+    api: 'openai-codex-responses',
+    provider: 'openai-codex',
+    baseUrl: CODEX_BASE_URL,
+    type: 'chat',
+    reasoning: true,
+    thinkingLevelMap: { off: null, minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+    input: ['text', 'image'],
+    cost: {
+      input: 8, output: 40, cacheRead: 0.4, cacheWrite: 10,
+      tiers: [{ inputTokensAbove: 272_000, input: 16, output: 60, cacheRead: 0.8, cacheWrite: 20 }],
+    },
+    contextWindow: inferCodexAlignedGPT5ContextWindow(GPT_6_3_ASTRA_MODEL_ID)!,
+    maxTokens: CODEX_MAX_TOKENS,
+    compat: {
+      supportsOpenAIGrammarTools: true,
+      supportsAdditionalTools: true,
+      supportsToolSearch: true,
+      supportsMidConvoSystemMessages: true,
+    },
+  },
   // 官方 Codex 默认上下文：https://learn.chatgpt.com/docs/models.md
   // SDK 目录尚未收录时提供回退；真实在线/缓存元数据优先。
   ...(['gpt-6.2-astra', 'gpt-6.2-sol'] as const).map((id): PiCatalogModel => ({
@@ -752,7 +779,7 @@ async function resolvePiModelDefaults(input: Pick<PiAgentQueryOptions, 'provider
     cost: catalogModel ? { ...catalogModel.cost } : { ...ZERO_MODEL_COST },
     // Codex 明确对齐策略优先，其余采用有效 catalog 值；未知模型统一保守兜底。
     // Terra 与 GPT-6.2 的目录/缓存值优先于兼容回退或 Codex 默认窗口。
-    contextWindow: ((isGpt61TerraModel(input.model) || isGpt62Model(input.model)) && catalogModel?.contextWindow)
+    contextWindow: ((isGpt61TerraModel(input.model) || isGpt62Model(input.model) || isGpt63AstraModel(input.model)) && catalogModel?.contextWindow)
       ? catalogModel.contextWindow
       : (codexAlignedCapabilities?.contextWindow ?? modelContextWindow),
     // Pi catalog 缺少时，GLM-5.3 系列仍按官方 128K 输出上限注册。
@@ -870,7 +897,7 @@ function mergeCodexModels(models: readonly PiCatalogModel[]): PiCatalogModel[] {
     const existingIndex = indexById.get(patch.id)
     const existing = existingIndex !== undefined ? merged[existingIndex] : undefined
     if (existingIndex !== undefined && existing) {
-      if (patch.id === 'gpt-6.1-terra' || isGpt62Model(patch.id)) {
+      if (patch.id === 'gpt-6.1-terra' || isGpt62Model(patch.id) || isGpt63AstraModel(patch.id)) {
         // 若现有 SDK 或缓存已提供新型号元数据，必须优先保留，不被旧兼容回退覆盖
         continue
       }
@@ -955,7 +982,7 @@ export async function buildCodexModel(sdk: PiSdk, input: CodexModelInput) {
   // 1.9 原生目录用 off:null 表示 6.2 不支持关闭推理。仅在构建请求时把未指定
   // 的 effort 映射到 low；否则 streamSimple 省略 reasoning，让服务端自行选档。
   // 不覆盖在线目录、费用、上下文窗口或任何已配置的显式推理档位。
-  const requestModel = isGpt62Model(model.id) && model.thinkingLevelMap?.off === null
+  const requestModel = (isGpt62Model(model.id) || isGpt63AstraModel(model.id)) && model.thinkingLevelMap?.off === null
     ? { ...model, thinkingLevelMap: { ...model.thinkingLevelMap, off: 'low' } }
     : model
   return { modelRuntime, model: requestModel }

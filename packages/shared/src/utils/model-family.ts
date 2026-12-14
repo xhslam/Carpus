@@ -36,6 +36,13 @@ export function isGpt61TerraModel(modelId: string | undefined): boolean {
   return normalizeModelId(modelId) === GPT_6_1_TERRA_MODEL_ID
 }
 
+export const GPT_6_3_ASTRA_MODEL_ID = 'gpt-6.3-astra'
+
+/** 只识别已发布的准确 ID，不把类似名称、未来版本或 Pro 当成 Astra。 */
+export function isGpt63AstraModel(modelId: string | undefined): boolean {
+  return normalizeModelId(modelId) === GPT_6_3_ASTRA_MODEL_ID
+}
+
 /** GPT-6.2 已发布的 Codex 型号，不泛化未知后缀或未来 SKU。 */
 export function isGpt62Model(modelId: string | undefined): boolean {
   const normalized = normalizeModelId(modelId)

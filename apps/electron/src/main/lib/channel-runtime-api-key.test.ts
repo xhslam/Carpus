@@ -214,4 +214,28 @@ describe('退役渠道迁移', () => {
     }
   })
 
+  test('Given 旧 Codex 渠道 When 升级 Then 仅补齐 6.3 且保留自定义和禁用项', () => {
+    const existing = { id: 'gpt-6.2-sol', name: '我的 Sol', enabled: false }
+    const custom = { id: ' GPT-6.3-ASTRA ', name: '我的 Astra', enabled: false }
+    const channel = {
+      id: 'codex-legacy', name: 'ChatGPT', provider: 'openai-codex' as const,
+      baseUrl: '', apiKey: 'dummy-key', enabled: true, createdAt: 1, updatedAt: 1,
+    }
+    writeChannels([
+      { ...channel, models: [existing] },
+      { ...channel, id: 'codex-custom', models: [custom] },
+    ], 7)
+    for (let run = 0; run < 3; run++) {
+      const migrated = channelManager.getChannelById(channel.id)?.models ?? []
+      expect(migrated.find(model => model.id === existing.id)).toMatchObject(existing)
+      expect(migrated.filter(model => model.id === 'gpt-6.3-astra')).toEqual([
+        expect.objectContaining({ id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', enabled: true }),
+      ])
+      expect(channelManager.getChannelById('codex-custom')?.models
+        .filter(model => model.id.trim().toLowerCase() === 'gpt-6.3-astra')).toEqual([
+        expect.objectContaining(custom),
+      ])
+    }
+  })
+
 })
