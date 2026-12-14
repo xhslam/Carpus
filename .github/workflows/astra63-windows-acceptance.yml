@@ -1,4 +1,4 @@
-name: Carpus GPT-6.3 Astra Windows installed acceptance
+name: Carpus GPT-6.3 Astra Windows all five reasoning levels
 on:
   push:
     branches: [verify/carpus-astra63-native]
@@ -90,7 +90,7 @@ jobs:
       - name: Create isolated TLS fixture key
         run: |
           mkdir -p release-evidence
-          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '//CN=chatgpt.com' -addext subjectAltName=DNS:chatgpt.com -keyout release-evidence/fixture-key.pem -out release-evidence/fixture-cert.pem
+          MSYS2_ARG_CONV_EXCL='*' openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '/CN=chatgpt.com' -addext subjectAltName=DNS:chatgpt.com -keyout release-evidence/fixture-key.pem -out release-evidence/fixture-cert.pem
       - name: Install the exact Windows candidate and verify GPT-6.3 Astra in the app
         shell: pwsh
         run: |

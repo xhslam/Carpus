@@ -11,6 +11,7 @@ const { setTimeout: sleep } = require('node:timers/promises')
 const model = 'gpt-6.3-astra', channel = 'astra-legacy', legacy = 'gpt-6.2-astra'
 const prompt = 'Carpus Astra exact request acceptance probe'
 const answer = 'ASTRA-63 local protocol probe passed'
+const efforts = ['low','medium','high','xhigh','max']
 const host = '127.0.0.1', cdpPort = 19375, debug = 'http://'+host+':'+cdpPort
 const [exe, installer, out] = process.argv.slice(2).map(p=>path.resolve(p))
 const appProfile = process.env.APPDATA
@@ -67,13 +68,16 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
       assert.equal(req.headers.authorization,'Bearer '+fakeToken)
       let raw=''; for await (const chunk of req) raw+=chunk
       const body=JSON.parse(raw)
-      if(JSON.stringify(body.input).includes(prompt))requests.push({path:req.url,model:body.model,effort:body.reasoning?.effort})
-      const msg={id:'msg_carpus_acceptance',type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:answer,annotations:[]}]}
-      const payload={id:'resp_carpus_acceptance',status:'completed',output:[msg],usage:{input_tokens:8,output_tokens:7,total_tokens:15}}
+      const lastUser = JSON.stringify(body.input?.filter(e=>e.role==='user').at(-1)??'')
+      const selected = efforts.find(e=> lastUser.includes(prompt+' ['+e+']'))
+      if(selected)requests.push({path:req.url,requested:selected,model:body.model,effort:body.reasoning?.effort})
+      const reply=selected?answer+' ['+selected+']':answer
+      const msg={id:'msg_carpus_acceptance_'+(selected??'fixture'),type:'message',role:'assistant',status:'completed',content:[{type:'output_text',text:reply,annotations:[]}]}
+      const payload={id:'resp_carpus_acceptance_'+(selected??'fixture'),status:'completed',output:[msg],usage:{input_tokens:8,output_tokens:7,total_tokens:15}}
       const events=[
         {type:'response.created',response:{id:payload.id,status:'in_progress'}},
         {type:'response.output_item.added',output_index:0,item:{...msg,status:'in_progress',content:[]}},
-        {type:'response.output_text.delta',output_index:0,content_index:0,delta:answer},
+        {type:'response.output_text.delta',output_index:0,content_index:0,delta:reply},
         {type:'response.output_item.done',output_index:0,item:msg},
         {type:'response.completed',response:payload},
       ]
@@ -132,21 +136,36 @@ const textButton = list=>`[...document.querySelectorAll('button')].find(e=>${JSO
   await click(choice)
   await until('exact selection persisted',()=>evaluate(`(async()=>((await window.electronAPI.getSettings()).agentModelId===${JSON.stringify(model)}))()`))
   report.checks.push('real picker selected exact model ID')
-  await click('document.querySelector(\'button[aria-label="推理设置"]\')')
+  const reasoning='document.querySelector(\'button[aria-label="推理设置"]\')'
   const slider='document.querySelector(\'[data-ces-effort-row] [role="slider"]\')'
-  await until('reasoning slider ready',()=>evaluate('!!'+slider))
-  await evaluate(slider+'.focus()')
-  for(const type of ['keyDown','keyUp'])await cdp(t.webSocketDebuggerUrl,'Input.dispatchKeyEvent',{type,key:'End',code:'End',windowsVirtualKeyCode:35,nativeVirtualKeyCode:35})
-  await until('max effort selected',()=>evaluate(slider+'.getAttribute("aria-valuenow")==='+slider+'.getAttribute("aria-valuemax")'))
-  await savePng('02-max-effort.png')
-  await click(editor)
-  await cdp(t.webSocketDebuggerUrl,'Input.insertText',{text:prompt})
-  await click('document.querySelector(\'button[aria-label="发送消息"]\')')
-  await until('actual OAuth runtime request',()=>requests.length,50000)
-  assert.ok(requests.every(r=>r.model===model&&r.effort==='max'),JSON.stringify(requests))
-  await until('fixture streaming output in real chat',()=>evaluate(`document.body.innerText.includes(${JSON.stringify(answer)})`))
-  await savePng('03-completed.png')
-  report.checks.push('real renderer sent exact model and max effort through Pi and displayed fixture stream')
+  const send='document.querySelector(\'button[aria-label="发送消息"]\')'
+  async function key(key,code){
+    for(const type of ['keyDown','keyUp'])await cdp(t.webSocketDebuggerUrl,'Input.dispatchKeyEvent',
+      {type,key,code:key,windowsVirtualKeyCode:code,nativeVirtualKeyCode:code})
+  }
+  for(const [i,effort] of efforts.entries()){
+    await click(reasoning)
+    await until('exactly five reasoning levels',()=>evaluate(slider+'?.getAttribute("aria-valuemax")==="4"'))
+    await evaluate(slider+'.focus()')
+    await key('Home',36)
+    for(let n=0;n<i;n++){
+      await key('ArrowRight',39)
+      await sleep(125)
+    }
+    await until('effort position '+effort,()=>evaluate(slider+'.getAttribute("aria-valuenow")==='+JSON.stringify(String(i))))
+    if(i===4)await savePng('02-max-effort.png')
+    await click(editor)
+    await cdp(t.webSocketDebuggerUrl,'Input.insertText',{text:prompt+' ['+effort+']'})
+    await click(send)
+    await until('actual OAuth request using '+effort,()=>requests.some(r=>r.requested===effort),50000)
+    const rows=requests.filter(r=>r.requested===effort)
+    assert.ok(rows.every(r=>r.model===model&&r.effort===effort),JSON.stringify(rows))
+    const expected=answer+' ['+effort+']'
+    await until('streaming '+effort+' output',()=>evaluate(`document.body.innerText.includes(${JSON.stringify(expected)})`))
+    await until('turn completed',()=>evaluate('!!'+send))
+    report.checks.push(effort+': real picker, actual Codex request, displayed fixture stream')
+  }
+  await savePng('03-all-five-completed.png')
   report.result='passed'
 })().catch(async e=>{
   report.result='failed'; report.error=e.stack
