@@ -1,0 +1,117 @@
+name: Carpus GPT-6.3 Astra Windows installed acceptance
+on:
+  push:
+    branches: [verify/carpus-astra63-native]
+permissions:
+  contents: read
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 103e3e62470f1b02bf5dfe7e9a90902b19fc9141
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - run: test "$(git rev-parse HEAD^{tree})" = 9a1e8a0277d1832d872d59a31117ba7b690ad3de
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - run: bun test apps/electron/src/main/lib/adapters/pi-codex-models.test.ts apps/electron/src/main/lib/adapters/pi-codex-reasoning.test.ts apps/electron/src/main/lib/adapters/pi-model-switch-injection.test.ts apps/electron/src/main/lib/adapters/pi-codex-fast-mode.test.ts apps/electron/src/main/lib/channel-runtime-api-key.test.ts packages/shared/src/utils/gpt62.test.ts packages/shared/src/utils/model-family.test.ts apps/electron/src/renderer/atoms/agent-model-resolved.test.ts
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RELEASE_TAG: v0.19.347
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 103e3e62470f1b02bf5dfe7e9a90902b19fc9141
+          persist-credentials: false
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 缓存下载与 Rust 构建
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-win-x64-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - name: 准备 Electron（有限重试）
+        run: bun run apps/electron/scripts/install-electron.ts
+      - name: 从上游准备固定设计资源
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: 从已校验的 Carpus 发行包恢复同一设计快照
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: 构建 Electron 应用
+        run: bun run electron:build
+      - name: 准备运行时依赖
+        working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: 打包 Windows Velopack 安装器及更新包
+        working-directory: apps/electron
+        run: bun run pack:win
+      - name: 校验安装包与更新清单
+        run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out 'win-x64' "$RELEASE_TAG"
+      - name: Check out the isolate-only Windows acceptance
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-verification
+          persist-credentials: false
+      - name: Create isolated TLS fixture key
+        run: |
+          mkdir -p release-evidence
+          openssl req -x509 -newkey rsa:2048 -sha256 -nodes -days 1 -subj '//CN=chatgpt.com' -addext subjectAltName=DNS:chatgpt.com -keyout release-evidence/fixture-key.pem -out release-evidence/fixture-cert.pem
+      - name: Install the exact Windows candidate and verify GPT-6.3 Astra in the app
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'apps/electron/out/Carpus-0.19.347-win-x64.exe').Path
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Expected a clean disposable runner' }
+          $p = Start-Process $installer -ArgumentList '--silent' -Wait -PassThru
+          $exe = Join-Path $root 'current/Carpus.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Actual release installer failed' }
+          if (!(Select-String -LiteralPath (Join-Path $root 'current/sq.version') -Pattern '<version>0[.]19[.]347</version>' -Quiet)) { throw 'Wrong installed version' }
+          $original = (Get-FileHash 'apps/electron/out/win-unpacked/resources/app.asar' -Algorithm SHA256).Hash
+          if ($original -ne (Get-FileHash (Join-Path $root 'current/resources/app.asar') -Algorithm SHA256).Hash) { throw 'Installed executable payload mismatch' }
+          node release-verification/.github/acceptance/carpus-astra63-installed.cjs $exe $installer release-evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: carpus-astra63-windows-real-app
+          path: |
+            release-evidence/*.png
+            release-evidence/result.json
+            release-evidence/app.log
+          retention-days: 14
