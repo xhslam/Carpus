@@ -1,3 +1,4 @@
+import { runSelectionAtomFamily, commandPreviewsAtomFamily } from '@/atoms/run-workbench-atoms'
 /**
  * LeftSidebar — Agent 项目、会话历史与工作区导航。
  * 保留固定侧栏宽度、折叠和项目树操作，不提供产品模式切换。
@@ -866,6 +867,8 @@ export const LeftSidebar = React.memo(function LeftSidebar({ width, noTransition
     agentSessionViewStreamStateAtomFamily.remove(id)
     agentSessionInputStreamStateAtomFamily.remove(id)
     agentLiveMessagesAtomFamily.remove(id)
+    runSelectionAtomFamily.remove(id)
+    commandPreviewsAtomFamily.remove(id)
     agentSessionDraftAtomFamily.remove(id)
     agentSessionDraftHtmlAtomFamily.remove(id)
     agentPendingFilesAtomFamily.remove(id)

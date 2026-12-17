@@ -1,3 +1,4 @@
+import { recordRunWorkbenchMessageAtom, commandPreviewsAtomFamily } from '@/atoms/run-workbench-atoms'
 /**
  * useGlobalAgentListeners — 全局 Agent IPC 监听器
  *
@@ -1354,7 +1355,13 @@ export function useGlobalAgentListeners(): void {
 
           // prompt_suggestion 不是对话转录消息，不能进入 liveMessages（会被错误渲染到最后一条助手消息中）
           // 它通过下方 legacyEvents 分支写入 agentPromptSuggestionsAtom，显示在输入框上方
-          if (msgRecord.type === 'prompt_suggestion') {
+          const commandPreview = msgRecord.type === 'tool_progress' && typeof msgRecord.command_output === 'string'
+          if (!msgRecord.isReplay && (commandPreview || msgRecord.type === 'user')) {
+            store.set(recordRunWorkbenchMessageAtom, { sessionId, message: payload.message })
+          }
+          if (commandPreview) {
+            // 快照已替换到独立视图；不反复追加到转录，也不触发整条消息流重排。
+          } else if (msgRecord.type === 'prompt_suggestion') {
             // 跳过写入 liveMessages
           } else if (msgRecord.type === 'system' && msgRecord.subtype === 'thinking_tokens') {
             // thinking_tokens 是高频进度估算，只更新流式状态，不进入消息转录。
@@ -1919,6 +1926,7 @@ export function useGlobalAgentListeners(): void {
 
           // 后台任务等待态由运行时状态控制；任务完成会自动唤醒续轮。
           if (backgroundTasksPending) return
+          store.set(commandPreviewsAtomFamily(data.sessionId), null)
 
           // 后台会话没有挂载的 AgentView 来执行收尾清理（MainArea 只渲染活动 Tab）。
           // 若不在此处回收，liveMessagesMap 与流式状态索引会随运行时长单调增长，

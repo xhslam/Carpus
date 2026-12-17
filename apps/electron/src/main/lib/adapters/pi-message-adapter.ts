@@ -171,6 +171,23 @@ function contentToText(content: unknown): string {
   return ''
 }
 
+/** Pi 的 shell 更新是累计快照；只转发文本尾部，不透传图片、路径等 details。 */
+export function piCommandPreview(toolName: string, partial: unknown): string | undefined {
+  if (!/^(bash|powershell)$/i.test(toolName) || !partial || typeof partial !== 'object' || !('content' in partial)) return
+  const text = contentToText(partial.content)
+  if (!text) return
+  return text.length <= 16_384 ? text : '…（仅显示最近输出）\n' + text.slice(-16_384)
+}
+
+/** Pi 在生成 toolResult 消息前会去掉 structuredContent。按调用 ID 配对，不能从输出文字猜退出码。 */
+export function piCommandExitCode(toolName: string, result: unknown): number | undefined {
+  if (!/^(bash|powershell)$/i.test(toolName) || !result || typeof result !== 'object' || !('structuredContent' in result)) return
+  const data = result.structuredContent
+  if (!data || typeof data !== 'object' || !('exit_code' in data)) return
+  const code = data.exit_code
+  return typeof code === 'number' && Number.isSafeInteger(code) ? code : undefined
+}
+
 export function isAssistantPiMessage(message: AgentMessage): message is AssistantMessage {
   return !!message && typeof message === 'object' && 'role' in message && message.role === 'assistant'
 }
@@ -230,7 +247,7 @@ export function convertPiMessage(
   message: AgentMessage,
   sessionId: string,
   channelModelId?: string,
-  options: { uuid?: string } = {},
+  options: { uuid?: string; exitCode?: number } = {},
 ): SDKMessage | null {
   if (!message || typeof message !== 'object' || !('role' in message)) return null
 
@@ -302,6 +319,7 @@ export function convertPiMessage(
           tool_use_id: toolResult.toolCallId,
           content: normalizeToolResultContent(toolResult.content),
           is_error: toolResult.isError,
+          ...(options.exitCode !== undefined && { exit_code: options.exitCode }),
         }],
       },
       tool_use_result: toolResult.details,
