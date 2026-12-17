@@ -19,8 +19,8 @@ const oldText = '运行工作台验收', otherText = '仅供会话隔离测试'
 const failurePrompt = '帮我运行项目检查，保留失败输出。'
 const successPrompt = '已补上配置文件，请再检查一次。'
 const checks = []
-const report = { platform: process.platform, model: 'loopback fixture only', checks }
-let app, target, logHandle, base, seq = 0, requestCount = 0, modelServer, command
+const report = { platform: process.platform, model: 'loopback fixture only', checks, requests: [] }
+let app, target, logHandle, base, seq = 0, requestCount = 0, modelServer, commands
 const lastRequests = []
 
 function cdp(method, params={}) {
@@ -105,20 +105,34 @@ function loopbackModel(req,res) {
   req.on('end',()=>{
     try {
       const body=JSON.parse(raw)
-      const tool=body.tools?.some(x=>x.function?.name==='powershell')
+      const advertised=Array.isArray(body.tools)?body.tools.map(x=>x.function).filter(x=>typeof x?.name==='string'):[]
+      const shell=advertised.find(x=>['bash','powershell'].includes(x.name.toLowerCase()))
       const messages=body.messages??[]
       const latestUser=messages.findLastIndex(x=>x.role==='user' && (JSON.stringify(x).includes(failurePrompt)||JSON.stringify(x).includes(successPrompt)))
       const success=JSON.stringify(messages[latestUser]??'').includes(successPrompt)
-      const hasActualToolResult=messages.slice(latestUser+1).some(x=>x.role==='tool')
-      if(tool) requestCount++
-      const call=tool && latestUser>=0 && !hasActualToolResult
-      if(tool) lastRequests.push({call,success})
+      const actualCallId=success?'call_workbench_0':'call_workbench_7'
+      const hasActualToolResult=messages.slice(latestUser+1).some(x=>x.role==='tool'&&x.tool_call_id===actualCallId)
+      const followup=latestUser>=0 && hasActualToolResult
+      const tracked=latestUser>=0 && (advertised.length>0 || body.tool_choice!=='none')
+      const call=tracked && !followup
+      if(tracked){
+        requestCount++
+        report.requests.push({success,call,advertised:advertised.map(({name})=>name),selected:shell?.name??null,
+          commandType:shell?.parameters?.properties?.command?.type??null,hasActualToolResult})
+      }
+      if(call && (!shell || shell.parameters?.properties?.command?.type!=='string')){
+        report.fixtureError='Expected an advertised bash or powershell tool with a string command argument'
+        res.writeHead(422).end(report.fixtureError)
+        return
+      }
+      if(tracked)lastRequests.push({call,success})
       const delta=call ? {
-        role:'assistant', tool_calls:[{index:0,id:success?'call_workbench_0':'call_workbench_7',type:'function',function:{name:'powershell',arguments:JSON.stringify({command})}}]}
-        : {role:'assistant',content:success?'配置检查通过。':'检查未通过：缺少 config.json。'}
+        role:'assistant', tool_calls:[{index:0,id:actualCallId,type:'function',function:{name:shell.name,arguments:JSON.stringify({command:commands[shell.name.toLowerCase()]})}}]}
+        : {role:'assistant',content:followup?(success?'配置检查通过。':'检查未通过：缺少 config.json。'):'Carpus fixture metadata only'}
+
       const frame=(d,reason)=>'data: '+JSON.stringify({id:'fixture-'+requestCount,object:'chat.completion.chunk',model:modelId,choices:[{index:0,delta:d,finish_reason:reason}]})+'\n\n'
       res.writeHead(200,{'Content-Type':'text/event-stream'}).end(frame(delta,null)+frame({},call?'tool_calls':'stop')+'data: [DONE]\n\n')
-    } catch {res.writeHead(400).end('invalid fixture request')}
+    } catch (error) { report.fixtureError=error.message; res.writeHead(400).end('invalid fixture request') }
   })
 }
 async function launch(env) {
@@ -169,7 +183,7 @@ async function write(dir,file,value) {
   const marker=path.join(projectRoot,'workbench-invocations.txt')
   const config=path.join(projectRoot,'config.json')
   const literal=str=>"'"+str.replaceAll("'","''")+"'"
-  command=[
+  const powershell=[
     'Add-Content -LiteralPath '+literal(marker)+" -Value 'run'",
     "Write-Output 'Checking project configuration...'",
     'Start-Sleep -Seconds 12',
@@ -177,6 +191,16 @@ async function write(dir,file,value) {
     "Write-Output 'Configuration OK'",
     'exit 0',
   ].join('; ')
+  const bash=[
+    'test -f .carpus-workbench-fixture || exit 31',
+    "printf 'run\\n' >> workbench-invocations.txt",
+    "printf 'Checking project configuration...\\n'",
+    'sleep 12',
+    "if ! test -f config.json; then printf 'Error: config.json not found\\n' >&2; exit 7; fi",
+    "printf 'Configuration OK\\n'",
+  ].join('; ')
+  commands={powershell,bash}
+  for(const dir of [projectRoot,sessionDir])await fs.writeFile(path.join(dir,'.carpus-workbench-fixture'),'fixture\n')
   await fs.writeFile(path.join(projectRoot,'README.md'),'# Only test data\n')
   await write(store,'settings.json',{agentChannelId:channel,agentModelId:modelId,themeMode:'dark',language:'zh-CN'})
   await write(store,'channels.json',{version:2,channels:[{id:channel,name:'本地测试',provider:'openai',baseUrl:'http://'+HOST+':'+modelPort+'/v1',apiKey:'fixture',models:[{id:modelId,name:'本地模拟模型',enabled:true,source:'manual'}],enabled:true,createdAt:Date.now(),updatedAt:Date.now()}]})
@@ -185,7 +209,7 @@ async function write(dir,file,value) {
   for(const [id,content] of [['verify-main',oldText],['verify-other',otherText]]){
     await fs.writeFile(path.join(sessionHistory,id+'.jsonl'),JSON.stringify({type:'user',uuid:'record-'+id,message:{role:'user',content:[{type:'text',text:content}]},parent_tool_use_id:null})+'\n')
   }
-  const count=async()=>(await fs.readFile(marker,'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e})).split(/\r?\n/).filter(l=>l==='run').length
+  const count=async()=>(await Promise.all([marker,path.join(sessionDir,'workbench-invocations.txt')].map(async file=>(await fs.readFile(file,'utf8').catch(e=>{if(e.code==='ENOENT')return '';throw e})).split(/\r?\n/).filter(l=>l==='run').length))).reduce((a,b)=>a+b)
   const env={...process.env,USERPROFILE:home,HOME:home,APPDATA:appData}
   for(const key of ['GH_TOKEN','GITHUB_TOKEN','NODE_OPTIONS','ELECTRON_RUN_AS_NODE','CARPUS_DEV','GAMMA_DEV','VITE_DEV_SERVER_URL'])delete env[key]
   await launch(env)
@@ -224,6 +248,7 @@ async function write(dir,file,value) {
   assert.equal(await count(),1,'reopen history after actual app restart does not dispatch command')
   checks.push('installed process restart preserves both old history and durable failure, no replay')
   await fs.writeFile(config,'{}\n')
+  await fs.writeFile(path.join(sessionDir,'config.json'),'{}\n')
   await send(successPrompt)
   await openLatest(2)
   await until('exit 0',()=>evalUI('!!'+el('[data-run-exit-code="0"]')))
@@ -250,3 +275,4 @@ async function write(dir,file,value) {
   await fs.writeFile(path.join(OUT,'result.json'),JSON.stringify(report,null,2)).catch(()=>{})
   console.log('CARPUS_SIDECAR_WINDOWS_ACCEPTANCE '+JSON.stringify(report))
 })
+
