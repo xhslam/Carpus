@@ -77,7 +77,11 @@ async function send(text) {
   await click('button[aria-label="发送消息"]')
 }
 async function switchTo(title) {
-  await click('[data-session-switch-title="'+title+'"]')
+  const row = '[data-session-switch-title="'+title+'"][data-session-switch-type="agent"]'
+  // The draggable sidebar row's center can hit a child action. Invoke its
+  // actual DOM click handler; the subsequent history/isolation assertions still verify navigation.
+  await until('visible session row '+title,()=>evalUI('(()=>{const e='+el(row)+';return !!(e && e.getClientRects().length && e.textContent.includes('+JSON.stringify(title)+'))})()'))
+  await evalUI('(()=>{const e='+el(row)+'; e.scrollIntoView({block:"nearest"}); e.click(); return true})()')
 }
 async function openLatest(minimum=1) {
   await until('tool event groups',()=>evalUI('document.querySelectorAll("[data-process-group-toggle]").length>='+minimum))
