@@ -1,0 +1,117 @@
+name: Carpus Sidecar exact Windows installer acceptance
+on:
+  push:
+    branches: [verify/carpus-sidecar-v1-windows]
+
+permissions:
+  contents: read
+concurrency:
+  group: carpus-sidecar-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PRODUCT_REF: 3ee1ab14cf09fac77f5fa4062d69ac7226cf5bca
+
+jobs:
+  installed-workbench:
+    runs-on: windows-latest
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RELEASE_TAG: v0.19.348
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.PRODUCT_REF }}
+          persist-credentials: false
+      - name: Confirm exact product tree
+        run: test "$(git rev-parse HEAD^{tree})" = 1ead4e6ffb4fe11aceaa742595d9491234131744
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-win-x64-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+      - name: Run targeted regressions
+        run: bun test apps/electron/src/main/lib/adapters/command-workbench.integration.test.ts apps/electron/src/main/lib/agent-stream-replay.test.ts apps/electron/src/renderer/atoms/run-workbench-atoms.test.ts
+      - run: bun run apps/electron/scripts/install-electron.ts
+      - name: Prepare the pinned design source
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore the same verified design snapshot
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - run: bun run electron:build
+      - name: Prepare runtime dependencies
+        working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build exact Velopack installer without publishing
+        working-directory: apps/electron
+        run: bun run pack:win
+      - name: Validate installer and update manifest
+        run: bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out win-x64 "$RELEASE_TAG"
+      - name: Check out isolate-only acceptance harness
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-verification
+          persist-credentials: false
+      - name: Install and exercise real Carpus workbench
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'apps/electron/out/Carpus-0.19.348-win-x64.exe').Path
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Expected a clean disposable runner' }
+          $p = Start-Process $installer -ArgumentList '--silent' -Wait -PassThru
+          $exe = Join-Path $root 'current/Carpus.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Actual Velopack installation failed' }
+          if (!(Select-String -LiteralPath (Join-Path $root 'current/sq.version') -Pattern '<version>0[.]19[.]348</version>' -Quiet)) { throw 'Wrong installed version' }
+          $original = (Get-FileHash 'apps/electron/out/win-unpacked/resources/app.asar' -Algorithm SHA256).Hash
+          if ($original -ne (Get-FileHash (Join-Path $root 'current/resources/app.asar') -Algorithm SHA256).Hash) { throw 'Installed program payload mismatch' }
+          node release-verification/.github/acceptance/carpus-sidecar-windows.cjs $exe $installer release-evidence
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-sidecar-windows-evidence
+          path: |
+            release-evidence/*.png
+            release-evidence/result.json
+            release-evidence/app.log
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: carpus-sidecar-windows-tested-installer
+          path: apps/electron/out/Carpus-0.19.348-win-x64.exe
+          if-no-files-found: error
+          retention-days: 14
