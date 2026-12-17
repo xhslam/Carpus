@@ -81,7 +81,8 @@ const launch=async()=>{
  const env={...process.env,HOME:home,CFFIXED_USER_HOME:home}
  const logStart=fs.statSync(path.join(out,'app.log')).size
  for(const k of ['GH_TOKEN','GITHUB_TOKEN','NODE_OPTIONS','ELECTRON_RUN_AS_NODE','CARPUS_DEV','GAMMA_DEV','VITE_DEV_SERVER_URL'])delete env[k]
- app=spawn(exe,['--user-data-dir='+appProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+debugPort,'--enable-logging=stderr'],{cwd:home,env,stdio:['ignore',logFd,logFd]})
+ // Use the same isolated synthetic keychain as the repository's macOS GUI tests.
+ app=spawn(exe,['--use-mock-keychain','--user-data-dir='+appProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+debugPort,'--enable-logging=stderr'],{cwd:home,env,stdio:['ignore',logFd,logFd]})
  const endpoint=await wait('DevTools endpoint announced by mounted Carpus',()=>{
    if(app.exitCode!==null||app.signalCode!==null)throw Error('Carpus exit '+(app.exitCode??app.signalCode))
    return fs.readFileSync(path.join(out,'app.log')).subarray(logStart).toString('utf8').match(new RegExp('DevTools listening on (ws://127\\.0\\.0\\.1:'+debugPort+'/devtools/browser/[a-f0-9-]+)'))?.[1]
@@ -210,7 +211,7 @@ const runTest=async()=>{
  console.log('PASS: exactly two intentional command invocations')
 }
 runTest().then(()=>{
- fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({platform:process.platform,arch:process.arch,packagedApp:true,mockModel:true,realShell:true,exitCodes:[7,0],invocations:2,retainedAfterRestart:true},null,2))
+ fs.writeFileSync(path.join(out,'result.json'),JSON.stringify({platform:process.platform,arch:process.arch,packagedApp:true,mockModel:true,mockKeychain:true,realShell:true,exitCodes:[7,0],invocations:2,retainedAfterRestart:true},null,2))
  console.log('CARPUS_MAC_RUN_WORKBENCH_ACCEPTANCE')
 }).catch(async error=>{
  console.error('VERIFY',error)
