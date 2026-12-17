@@ -41,14 +41,27 @@ const wait=async(label,fn,ms=45000)=>{
  for(;Date.now()-started<ms;){try {const x=await fn();if(x)return x}catch(e){last=e.message}await delay(100)}
  throw Error('未完成：'+label+(last?': '+last:''))
 }
-let target, app, server, logFd, seq=0
-const cdp=(method,params={})=>new Promise((resolve,reject)=>{
- const ws=new WebSocket(target.webSocketDebuggerUrl), id=++seq
- const timer=setTimeout(()=>{ws.close();reject(Error(method+' timeout'))},6000)
- const finish=(error,result)=>{clearTimeout(timer);ws.close();if(error)reject(error);else resolve(result)}
- ws.onopen=()=>ws.send(JSON.stringify({id,method,params}))
- ws.onerror=()=>finish(Error(method+' socket error'))
- ws.onmessage=({data})=>{const r=JSON.parse(data);if(r.id===id)finish(r.error?Error(JSON.stringify(r.error)):null,r.result)}
+let target, app, server, logFd, seq=0, browser, sessionId
+const connect=async url=>{
+ const ws=new WebSocket(url)
+ await new Promise((resolve,reject)=>{
+  const timer=setTimeout(()=>{ws.close();reject(Error('DevTools WebSocket connect timeout'))},4000)
+  ws.addEventListener('open',()=>{clearTimeout(timer);resolve()},{once:true})
+  ws.addEventListener('error',e=>{clearTimeout(timer);reject(Error('DevTools WebSocket connect: '+(e.message||'socket error')))},{once:true})
+  ws.addEventListener('close',e=>{clearTimeout(timer);reject(Error('DevTools WebSocket closed: '+e.code))},{once:true})
+ })
+ return ws
+}
+const cdp=(method,params={},session=sessionId)=>new Promise((resolve,reject)=>{
+ const ws=browser, id=++seq
+ if(!ws||ws.readyState!==WebSocket.OPEN)return reject(Error(method+': DevTools connection not open'))
+ const timer=setTimeout(()=>finish(Error(method+' timeout')),6000)
+ function finish(error,result){clearTimeout(timer);ws.removeEventListener('message',onMessage);ws.removeEventListener('close',onClose);if(error)reject(error);else resolve(result)}
+ function onClose(e){finish(Error(method+': DevTools WebSocket closed: '+e.code))}
+ function onMessage({data}){const r=JSON.parse(data);if(r.id===id)finish(r.error?Error(JSON.stringify(r.error)):null,r.result)}
+ ws.addEventListener('message',onMessage)
+ ws.addEventListener('close',onClose)
+ try{ws.send(JSON.stringify({id,method,params,...(session?{sessionId:session}:{})}))}catch(e){finish(e)}
 })
 const run=async expression=>{
  const r=await cdp('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture:true})
@@ -66,16 +79,30 @@ const launch=async()=>{
  const debugPort=reserved.address().port
  await new Promise(resolve=>reserved.close(resolve))
  const env={...process.env,HOME:home,CFFIXED_USER_HOME:home}
+ const logStart=fs.statSync(path.join(out,'app.log')).size
  for(const k of ['GH_TOKEN','GITHUB_TOKEN','NODE_OPTIONS','ELECTRON_RUN_AS_NODE','CARPUS_DEV','GAMMA_DEV','VITE_DEV_SERVER_URL'])delete env[k]
  app=spawn(exe,['--user-data-dir='+appProfile,'--remote-debugging-address=127.0.0.1','--remote-debugging-port='+debugPort,'--enable-logging=stderr'],{cwd:home,env,stdio:['ignore',logFd,logFd]})
- target=await wait('packaged Carpus renderer',async()=>{
-   if(app.exitCode!==null)throw Error('Carpus exit '+app.exitCode)
-   const targets=await (await fetch('http://127.0.0.1:'+debugPort+'/json/list')).json()
-   return targets.find(x=>x.type==='page'&&x.url.startsWith('file:')&&x.url.includes('app.asar')&&!new URL(x.url).search&&x.webSocketDebuggerUrl)
+ const endpoint=await wait('DevTools endpoint announced by mounted Carpus',()=>{
+   if(app.exitCode!==null||app.signalCode!==null)throw Error('Carpus exit '+(app.exitCode??app.signalCode))
+   return fs.readFileSync(path.join(out,'app.log')).subarray(logStart).toString('utf8').match(new RegExp('DevTools listening on (ws://127\\.0\\.0\\.1:'+debugPort+'/devtools/browser/[a-f0-9-]+)'))?.[1]
  })
+ browser=await connect(endpoint)
+ // Use the browser endpoint from this process, not HTTP discovery or an inherited proxy.
+ target=await wait('packaged Carpus renderer',async()=>{
+   if(app.exitCode!==null||app.signalCode!==null)throw Error('Carpus exit '+(app.exitCode??app.signalCode))
+   const {targetInfos}=await cdp('Target.getTargets',{},null)
+   const primary=targetInfos.find(x=>x.type==='page'&&x.url.startsWith('file:')&&x.url.includes('app.asar')&&!new URL(x.url).search)
+   if(!primary)throw Error('targets: '+JSON.stringify(targetInfos.map(x=>[x.type,x.url]).slice(0,12)))
+   return primary
+ })
+ ;({sessionId}=await cdp('Target.attachToTarget',{targetId:target.targetId,flatten:true},null))
+ console.log('PACKAGED_RENDERER_TARGET',target.url)
  await wait('真实输入框',()=>run("!!window.electronAPI && !!document.querySelector('.tiptap[contenteditable=true]')"))
 }
 const stop=async()=>{
+ sessionId=undefined
+ if(browser){browser.close();browser=undefined}
+ target=undefined
  if(!app||app.exitCode!==null||app.signalCode!==null)return
  const child=app
  child.kill('SIGTERM')
@@ -84,7 +111,7 @@ const stop=async()=>{
 const debug=()=>run("({text:document.body.innerText.slice(0,1300),buttons:[...document.querySelectorAll('button')].map(e=>e.title||e.getAttribute('aria-label')||e.textContent.trim()).filter(Boolean).slice(0,55)})").then(x=>console.log('UI',x))
 const runTest=async()=>{
  server=await serve(model)
- logFd=fs.openSync(path.join(out,'app.log'),'w')
+ logFd=fs.openSync(path.join(out,'app.log'),'a')
  fs.mkdirSync(store,{recursive:true})
  const channel='local-verify',modelId='gpt-4o-mini'
  const projectRoot=path.join(home,'test-repo')

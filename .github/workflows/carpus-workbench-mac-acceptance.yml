@@ -18,12 +18,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 0
       - name: Separate test harness from product checkout
         run: |
           mkdir -p "$RUNNER_TEMP/carpus-acceptance-harness"
           cp .github/acceptance/carpus-run-workbench-mac.cjs "$RUNNER_TEMP/carpus-acceptance-harness/"
-          git switch --detach HEAD^
+          git switch --detach 3ee1ab14cf09fac77f5fa4062d69ac7226cf5bca
           test "$(git rev-parse HEAD^{tree})" = 1ead4e6ffb4fe11aceaa742595d9491234131744
           test "$(uname -m)" = arm64
       - uses: ./.github/actions/setup-bun
