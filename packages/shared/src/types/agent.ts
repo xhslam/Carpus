@@ -209,6 +209,8 @@ export interface SDKToolResultBlock {
   tool_use_id: string
   content?: unknown
   is_error?: boolean
+  /** 仅来自命令工具的结构化结果；老记录、拒绝或中断时可能不存在。 */
+  exit_code?: number
 }
 
 /** SDK user 消息内容块联合类型 */
@@ -374,6 +376,8 @@ export interface SDKSessionCronSummary {
 
 /** SDK tool_progress 消息（工具执行心跳） */
 export interface SDKToolProgressMessage {
+  /** 命令输出的有界快照，不是可拼接的增量。 */
+  command_output?: string
   type: 'tool_progress'
   tool_use_id: string
   tool_name: string

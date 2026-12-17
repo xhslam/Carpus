@@ -81,6 +81,8 @@ import { injectConversationReferencesContext } from '../conversation-reference/c
 import { sanitizePiMessageImageContent, sanitizeToolResultImageContent } from '../image-content-validation'
 import {
   convertPiMessage,
+  piCommandExitCode,
+  piCommandPreview,
   convertComputerInterruptionNotice,
   convertResultMessage,
   displayToolName,
@@ -1985,6 +1987,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         resetAssistantStream()
       }
 
+      const commandExitCodes = new Map<string, number>()
       unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         try {
           switch (event.type) {
@@ -2030,7 +2033,11 @@ export class PiAgentAdapter implements AgentProviderAdapter {
               }
               const isAssistant = isAssistantPiMessage(event.message)
               const assistantUuid = isAssistant ? assistantUuidFor() : undefined
+              const toolId = event.message.role === 'toolResult' ? event.message.toolCallId : undefined
+              const exitCode = toolId ? commandExitCodes.get(toolId) : undefined
+              if (toolId) commandExitCodes.delete(toolId)
               const converted = convertPiMessage(event.message, session.sessionId, input.model, {
+                ...(exitCode !== undefined && { exitCode }),
                 ...(assistantUuid && { uuid: assistantUuid }),
               })
               const shouldDeferNativeOverflow = isAssistant
@@ -2108,8 +2115,15 @@ export class PiAgentAdapter implements AgentProviderAdapter {
             case 'auto_retry_end':
               for (const retry of mapPiNativeRetryEvent(event, { runStartedAt: retryRunStartedAt })) input.onRetry?.(retry)
               break
-            case 'tool_execution_update':
+            case 'tool_execution_end': {
+              const code = piCommandExitCode(event.toolName, event.result)
+              if (code !== undefined) commandExitCodes.set(event.toolCallId, code)
+              break
+            }
+            case 'tool_execution_update': {
+              const output = piCommandPreview(event.toolName, event.partialResult)
               queue.push({
+                ...(output !== undefined && { command_output: output }),
                 type: 'tool_progress',
                 session_id: session.sessionId,
                 tool_use_id: event.toolCallId,
@@ -2117,6 +2131,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
                 parent_tool_use_id: null,
               } as unknown as SDKMessage)
               break
+            }
             case 'compaction_start': {
               const afterCompletedTurn = completedAgentTurnPendingCompaction
               completedAgentTurnPendingCompaction = false

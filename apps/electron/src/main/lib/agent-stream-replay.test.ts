@@ -35,6 +35,28 @@ describe('独立任务窗口流式交接', () => {
     expect(journal.read('another')).toHaveLength(1)
   })
 
+  test('高频命令快照按会话和调用合并，完成后只留终态，其余工具仍可恢复', () => {
+    const replay = new AgentStreamReplay()
+    const snapshot = (sessionId: string, id: string, n: number): AgentStreamEvent => ({
+      sessionId, payload: { kind: 'sdk_message', message: {
+        type: 'tool_progress', tool_use_id: id, tool_name: 'Bash', parent_tool_use_id: null, command_output: 'line ' + n,
+      } },
+    })
+    const first = delta('a', 'introduction', '说明')
+    replay.record(first)
+    for (let i = 0; i < 4000; i++) replay.record(snapshot('a', String(i % 2), i))
+    replay.record(snapshot('b', '0', 7))
+    expect(replay.read('a')).toEqual([first, snapshot('a', '0', 3998), snapshot('a', '1', 3999)])
+    const final: AgentStreamEvent = { sessionId: 'a', payload: { kind: 'sdk_message', message: {
+      type: 'user', parent_tool_use_id: null, message: { content: [{ type: 'tool_result', tool_use_id: '0', is_error: true, exit_code: 7 }] },
+    } } }
+    replay.record(final)
+    expect(replay.read('a')).toEqual([first, final, snapshot('a', '1', 3999)])
+    replay.clear('a')
+    expect(replay.read('a')).toEqual([])
+    expect(replay.read('b')).toEqual([snapshot('b', '0', 7)])
+  })
+
   test('终态消息替代之前的增量，避免重放时重复追加文本', () => {
     const journal = new AgentStreamReplay()
     const other = delta('s', 'still-live', '尚无终态')

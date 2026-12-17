@@ -1,3 +1,5 @@
+import { RunWorkbench } from './RunWorkbench'
+import { runSelectionAtomFamily } from '@/atoms/run-workbench-atoms'
 import { DesignWorkspaceView } from '@/components/design/DesignWorkspaceView'
 import { AgyActivityPanel, AgyTaskList } from './AgyActivityPanel'
 import { agyOpenTaskIdsAtom, agyTaskViewsAtom, agyTaskKey, openAgyTaskAtom, closeAgyTaskAtom } from '@/atoms/agy-task-atoms'
@@ -892,6 +894,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
   const terminalTabsMap = useAtomValue(agentTerminalTabsAtom)
   const setTerminalTabsMap = useSetAtom(agentTerminalTabsAtom)
   const terminalTabs = terminalTabsMap.get(sessionId) ?? []
+  const [selectedRun, setSelectedRun] = useAtom(runSelectionAtomFamily(sessionId))
   const agyOpenIds = useAtomValue(agyOpenTaskIdsAtom).get(sessionId) ?? []
   const agyViews = useAtomValue(agyTaskViewsAtom)
   const openAgyTask = useSetAtom(openAgyTaskAtom)
@@ -1293,6 +1296,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
 
   const [isAddTabMenuOpen, setIsAddTabMenuOpen] = React.useState(false)
   const workspaceTabs = React.useMemo<WorkspacePanelTab[]>(() => [
+    ...(selectedRun ? [{ id: 'run-workbench' as const, label: '运行详情', icon: <Terminal className="size-3.5" />, closable: true }] : []),
     ...agyOpenIds.map(id => ({
       id: `agy:${id}` as const,
       label: agyViews.get(agyTaskKey(sessionId, id))?.task.title || 'agy 任务',
@@ -1346,7 +1350,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       closable: true,
       activity: showBrowserActivity && activeBrowserTabId !== tab.tabId && browserState.activeTabId === tab.tabId,
     })) ?? []),
-  ], [activeTab, split, agyOpenIds, agyViews, sessionId, activeBrowserTabId, browserState, previewFiles, selectedDelegationSession, selectedDelegationStatus, sessions, showBrowserActivity, sideTemporaryAgents, terminalTabs, workspaceComponentTabs])
+  ], [activeTab, split, selectedRun, agyOpenIds, agyViews, sessionId, activeBrowserTabId, browserState, previewFiles, selectedDelegationSession, selectedDelegationStatus, sessions, showBrowserActivity, sideTemporaryAgents, terminalTabs, workspaceComponentTabs])
   workspaceTabsRef.current = workspaceTabs
 
   const setWorkspaceTabIds = useSetAtom(agentWorkspaceTabIdsAtom)
@@ -1398,6 +1402,11 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
       returnToPreviousTabAfterClose(tab)
       return
     }
+    if (tab === 'run-workbench') {
+      setSelectedRun(null)
+      returnToPreviousTabAfterClose(tab)
+      return
+    }
     if (tab === 'agy-tasks') { returnToPreviousTabAfterClose(tab); return }
     const terminalId = getTerminalIdFromSidePanelTab(tab)
     if (terminalId) {
@@ -1426,7 +1435,7 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
     if (tab === 'delegation') { handleCloseDelegationTab(); return }
     const browserTabId = getBrowserTabIdFromSidePanelTab(tab)
     if (browserTabId) void handleCloseBrowserTab(browserTabId)
-  }, [closeAgyTask, exitSplitInsteadOfClosingBoundTab, handleCloseBrowserTab, handleCloseDelegationTab, handleCloseExplorationTab, handleClosePreviewTab, returnToPreviousTabAfterClose, sessionId, setTerminalTabsMap, setWorkspaceComponentTabs])
+  }, [setSelectedRun, closeAgyTask, exitSplitInsteadOfClosingBoundTab, handleCloseBrowserTab, handleCloseDelegationTab, handleCloseExplorationTab, handleClosePreviewTab, returnToPreviousTabAfterClose, sessionId, setTerminalTabsMap, setWorkspaceComponentTabs])
 
   React.useEffect(() => {
     const handleCloseActiveWorkspaceTab = (event: Event) => {
@@ -1606,6 +1615,9 @@ export function SidePanel({ sessionId, sessionPath, activeTab, onTabChange, widt
     const hasVisibleWorkspaceAttachedItems = showProjectFiles && hasWorkspaceAttachedItems
 
     if (paneTab.startsWith('agy:')) return <AgyActivityPanel key={paneTab} sessionId={sessionId} taskId={paneTab.slice(4)} />
+    if (paneTab === 'run-workbench' && selectedRun) {
+      return <RunWorkbench key={sessionId + ':' + selectedRun.toolId} sessionId={sessionId} onTabChange={handleWorkspaceTabChange} />
+    }
     if (paneTab === 'agy-tasks') return <AgyTaskList key={sessionId} sessionId={sessionId} onOpen={taskId => {
       openAgyTask({ sessionId, taskId })
       handleWorkspaceTabChange(`agy:${taskId}`)
