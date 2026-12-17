@@ -1,0 +1,103 @@
+name: Carpus v0.19.348 Mac installed workbench acceptance
+on:
+  push:
+    branches: [verify/carpus-run-workbench-mac]
+    paths: [.github/workflows/carpus-workbench-mac-acceptance.yml, .github/acceptance/carpus-run-workbench-mac.cjs]
+permissions:
+  contents: read
+jobs:
+  mac-arm64:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      RELEASE_TAG: v0.19.348
+      electron_config_cache: ${{ github.workspace }}/apps/electron/.cache/electron-download
+      NODE_OPTIONS: '--max-old-space-size=6144'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Separate test harness from product checkout
+        run: |
+          mkdir -p "$RUNNER_TEMP/carpus-acceptance-harness"
+          cp .github/acceptance/carpus-run-workbench-mac.cjs "$RUNNER_TEMP/carpus-acceptance-harness/"
+          git switch --detach HEAD^
+          test "$(git rev-parse HEAD^{tree})" = 1ead4e6ffb4fe11aceaa742595d9491234131744
+          test "$(uname -m)" = arm64
+      - uses: ./.github/actions/setup-bun
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Cache pinned dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.bun/install/cache
+            ~/.cargo/registry
+            ~/.cargo/git
+            apps/electron/.cache/agent-desktop
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ${{ env.electron_config_cache }}
+            apps/electron/resources/officecli
+          key: release-mac-arm64-${{ hashFiles('bun.lock', 'apps/electron/scripts/prepare-agent-desktop-manifest.ts', 'apps/electron/scripts/prepare-officecli.ts') }}
+      - run: rustup toolchain install 1.89.0 --profile minimal
+      - run: bun install --frozen-lockfile
+      - name: Prepare Electron
+        run: bun run apps/electron/scripts/install-electron.ts
+      - name: Prepare pinned design bundle
+        id: design
+        continue-on-error: true
+        working-directory: apps/electron
+        run: bun run prepare:design
+      - name: Restore same pinned design bundle from prior release
+        if: steps.design.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash apps/electron/scripts/restore-release-design-bundle.sh
+      - name: Check workbench contracts
+        run: |
+          bun run typecheck
+          bun test apps/electron/src/main/lib/adapters/command-workbench.integration.test.ts apps/electron/src/main/lib/agent-stream-replay.test.ts apps/electron/src/renderer/atoms/run-workbench-atoms.test.ts
+      - name: Build Carpus
+        run: bun run electron:build
+      - name: Prepare runtime dependencies
+        working-directory: apps/electron
+        run: |
+          bun run sync:runtime-deps
+          bun run rebuild:node-pty
+      - name: Package without publishing
+        working-directory: apps/electron
+        run: bunx --no-install electron-builder --mac --arm64 --publish never
+      - name: Verify package and mount exact DMG
+        run: |
+          bun run apps/electron/scripts/release-artifacts.ts validate apps/electron/out mac-arm64 "$RELEASE_TAG"
+          codesign --verify --deep --strict apps/electron/out/mac-arm64/Carpus.app
+          unzip -t apps/electron/out/*.zip >/dev/null
+          dmg=apps/electron/out/Carpus-0.19.348-mac-arm64.dmg
+          hdiutil verify "$dmg"
+          mount="$RUNNER_TEMP/carpus-workbench-mount"
+          installed="$RUNNER_TEMP/Carpus Workbench Installation"
+          mkdir -p "$mount" "$installed" release-evidence
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$mount"
+          ditto "$mount/Carpus.app" "$installed/Carpus.app"
+          cmp "$installed/Carpus.app/Contents/Resources/app.asar" apps/electron/out/mac-arm64/Carpus.app/Contents/Resources/app.asar
+          codesign --verify --deep --strict "$installed/Carpus.app"
+          shasum -a 256 "$dmg" | tee release-evidence/dmg.sha256
+          node "$RUNNER_TEMP/carpus-acceptance-harness/carpus-run-workbench-mac.cjs" "$installed/Carpus.app/Contents/MacOS/Carpus" release-evidence
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: carpus-workbench-mac-acceptance
+          if-no-files-found: ignore
+          retention-days: 14
+          path: release-evidence/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: carpus-workbench-mac-arm64-verified-dmg
+          if-no-files-found: error
+          retention-days: 14
+          path: apps/electron/out/Carpus-0.19.348-mac-arm64.dmg
