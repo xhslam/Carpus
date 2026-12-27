@@ -1,17 +1,15 @@
-# 手动触发仅构建；标签触发在全部产物与远端附件校验后公开 Release。
-name: Release
+# One-shot release: exact merged and locally validated source only; no changes to main workflow.
+name: Carpus v0.19.349 verified Side Chat release
 
 on:
-  workflow_dispatch: {}
   push:
-    tags:
-      - 'v*'
+    branches: [release-trigger/carpus-v0.19.349]
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: carpus-release-v0.19.349
   cancel-in-progress: false
 
 jobs:
@@ -21,14 +19,24 @@ jobs:
       release_tag: ${{ steps.version.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: db2075e81577ec95e5b54cd3db385ebc684ad74a
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile
       - name: 校验标签、版本和仓库
         id: version
         env:
-          RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+          RELEASE_TAG: v0.19.349
         run: |
           bun -e 'import { appendFileSync } from "node:fs"; import { releaseVersion } from "./apps/electron/scripts/release-artifacts"; import pkg from "./apps/electron/package.json"; const tag = process.env.RELEASE_TAG || `v${pkg.version}`; releaseVersion(tag, pkg.version); if (process.env.GITHUB_REPOSITORY !== "xhslam/Carpus") throw new Error("发布仓库不匹配"); appendFileSync(process.env.GITHUB_OUTPUT!, `release_tag=${tag}\n`)'
+      - name: Verify exact merged source and Side Chat regressions
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = xhslam/Carpus
+          test "$(git rev-parse HEAD)" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+          test "$(git rev-parse HEAD^{tree})" = 80accc102e72f01a63ae75c19b2f59342f3483c0
+          bun test apps/electron/src/main/lib/agent-message-submission-gate.test.ts apps/electron/src/main/lib/agent-queue-coordinator.test.ts apps/electron/src/main/lib/agent-send-outbox-recovery.test.ts apps/electron/src/main/lib/agent-session-manager.test.ts apps/electron/src/main/lib/agent-stream-replay.test.ts apps/electron/src/main/lib/conversation-reference/pi-runtime.integration.test.ts apps/electron/src/main/lib/side-chat-runtime.integration.test.ts apps/electron/src/main/lib/side-chat.test.ts apps/electron/src/renderer/lib/right-panel-exploration.test.ts
       - name: 发布门禁回归
         run: bun test apps/electron/scripts/release-artifacts.test.ts apps/electron/scripts/release-workflow.test.ts apps/electron/scripts/sign-mac-app.test.ts apps/electron/scripts/install-electron.test.ts apps/electron/scripts/fetch-with-retry.test.ts apps/electron/scripts/prepare-officecli.test.ts apps/electron/scripts/genui-vite-plugin.test.ts apps/electron/src/main/lib/github-release-client.test.ts apps/electron/src/main/lib/updater/mac-update-policy.test.ts apps/electron/src/main/lib/updater/windows-updater.test.ts apps/electron/src/main/lib/updater/update-install-coordinator.test.ts
       - run: bun run typecheck
@@ -73,6 +81,9 @@ jobs:
       NODE_OPTIONS: '--max-old-space-size=6144'
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: db2075e81577ec95e5b54cd3db385ebc684ad74a
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - uses: actions/setup-node@v4
         with:
@@ -144,6 +155,20 @@ jobs:
       - name: 校验 Windows 全量更新包归档
         if: runner.os == 'Windows'
         run: 7z t apps/electron/out/*.nupkg
+      - name: Verify actual Windows installer and exact installed payload
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = (Resolve-Path 'apps/electron/out/Carpus-0.19.349-win-x64.exe').Path
+          $root = Join-Path $env:LOCALAPPDATA 'com.carpus.app'
+          if (Test-Path $root) { throw 'Expected a clean disposable runner' }
+          $p = Start-Process $installer -ArgumentList '--silent' -Wait -PassThru
+          $exe = Join-Path $root 'current/Carpus.exe'
+          if ($p.ExitCode -ne 0 -or !(Test-Path $exe)) { throw 'Actual release installer failed' }
+          if (!(Select-String -LiteralPath (Join-Path $root 'current/sq.version') -Pattern '<version>0[.]19[.]349</version>' -Quiet)) { throw 'Wrong installed version' }
+          $original = (Get-FileHash 'apps/electron/out/win-unpacked/resources/app.asar' -Algorithm SHA256).Hash
+          if ($original -ne (Get-FileHash (Join-Path $root 'current/resources/app.asar') -Algorithm SHA256).Hash) { throw 'Installed executable payload mismatch' }
       - name: 保存已校验产物
         uses: actions/upload-artifact@v4
         with:
@@ -162,8 +187,8 @@ jobs:
             apps/electron/out/latest*.yml
 
   publish:
-    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    if: github.event_name == 'push' && github.repository == 'xhslam/Carpus' && github.ref == 'refs/heads/release-trigger/carpus-v0.19.349'
+    needs: [check, build]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -173,14 +198,55 @@ jobs:
       cancel-in-progress: false
     env:
       GH_TOKEN: ${{ github.token }}
-      RELEASE_TAG: ${{ github.ref_name }}
+      RELEASE_TAG: ${{ needs.check.outputs.release_tag }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: db2075e81577ec95e5b54cd3db385ebc684ad74a
+          persist-credentials: false
       - uses: ./.github/actions/setup-bun
       - uses: actions/download-artifact@v4
         with:
           path: release-input
       - name: 重新校验所有平台并合并 macOS 更新清单
         run: bun run apps/electron/scripts/release-artifacts.ts assemble release-input release-output "$RELEASE_TAG"
+      - name: Tag only exact merged and verified source
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          test "$GITHUB_REPOSITORY" = xhslam/Carpus
+          test "$RELEASE_TAG" = v0.19.349
+          test "$(git rev-parse HEAD)" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+          test "$(git rev-parse HEAD^{tree})" = 80accc102e72f01a63ae75c19b2f59342f3483c0
+          test "$(gh api "$repo/git/ref/heads/main" --jq .object.sha)" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+          test "$(gh api "$repo/pulls/7" --jq .merged)" = true
+          test "$(gh api "$repo/pulls/7" --jq .merge_commit_sha)" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+          test -f release-output/releases.win-v2.json
+          test ! -e release-output/releases.win.json
+          existing="$(gh api "$repo/git/matching-refs/tags/$RELEASE_TAG" | jq -r --arg ref "refs/tags/$RELEASE_TAG" '.[]|select(.ref==$ref)|.object.sha')"
+          if [[ -z "$existing" ]]; then
+            gh api --method POST "$repo/git/refs" -f "ref=refs/tags/$RELEASE_TAG" -f "sha=db2075e81577ec95e5b54cd3db385ebc684ad74a" >/dev/null
+          else
+            test "$existing" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+          fi
+          test "$(gh api "$repo/git/ref/tags/$RELEASE_TAG" --jq .object.sha)" = db2075e81577ec95e5b54cd3db385ebc684ad74a
+      - name: Prepare draft release notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --json isDraft > release-state.json; then
+            jq -e .isDraft release-state.json
+          else
+            cat > release-notes.md <<'NOTES'
+          - 新增主任务运行中的独立只读 Side Chat：点击输入栏图标或输入 /side，可并行交流且不中断主任务。
+          - 侧聊冻结创建时的主线上下文并独立保存历史，允许读取已引用历史，不允许执行命令、编辑文件或扩大权限。
+          - 复用已有探索分支、会话与 Pi runtime，不迁移用户数据。
+
+          Windows：v0.19.345 及以后可继续使用应用内更新；v0.19.344 或更早版本需完整退出 Carpus（包括托盘），再运行 Windows 安装包覆盖一次，请勿卸载或删除数据。
+          macOS：临时 ad-hoc 签名，未公证，需手动替换安装。
+          NOTES
+            gh release create "$RELEASE_TAG" --verify-tag --draft --title "Carpus $RELEASE_TAG" --notes-file release-notes.md
+          fi
       - name: 上传草稿、下载复核，最后公开正式 Release
         run: bun run apps/electron/scripts/publish-release.ts release-output "$RELEASE_TAG"
