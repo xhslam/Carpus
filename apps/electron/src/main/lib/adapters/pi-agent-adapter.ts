@@ -140,6 +140,7 @@ export interface PiAgentQueryOptions extends AgentQueryInput {
   channelName?: string
   maxTurns?: number
   permissionMode: CarpusPermissionMode
+  sideChat?: boolean
   canUseTool?: (
     toolName: string,
     input: Record<string, unknown>,
@@ -1710,7 +1711,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       let pendingTerminalResult: SDKMessage | undefined
       /** 当前压缩是否紧随一个成功完成的主 Agent turn。 */
       let completedAgentTurnPendingCompaction = false
-      const customTools = [
+      const customTools = input.sideChat ? [] : [
         buildCurrentSessionCompactionTool(
           sdk,
           () => { compactContextRequested = true },
@@ -1765,7 +1766,7 @@ export class PiAgentAdapter implements AgentProviderAdapter {
       let memoryOutputHeld = false
       let suppressMemoryAssistant = false
       const memoryBufferedDeltas: SDKMessage[] = []
-      const shouldMountMemory = input.memoryEnabled === true
+      const shouldMountMemory = !input.sideChat && input.memoryEnabled === true
       const memoryExtension = shouldMountMemory
         ? createMemoryExtension({
             root: input.memoryRoot ?? getMemoryDir(input.memoryUserId),
@@ -1796,9 +1797,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         : undefined
       const extensionFactories = [
         ...(memoryExtension ? [memoryExtension] : []),
-        taskProgress.createExtension(),
+        ...(!input.sideChat ? [taskProgress.createExtension()] : []),
         createConversationReferenceExtension(input.sessionId, active.referenceTurns.get),
-        ...(projectInstructionScope ? [projectInstructionScope.createExtension()] : []),
+        ...(!input.sideChat && projectInstructionScope ? [projectInstructionScope.createExtension()] : []),
         ...(openAIReasoningProfile
           ? [createOpenAIReasoningRequestExtension({
               get profile() { return resolveCurrentOpenAIReasoningProfile() },
@@ -1820,9 +1821,9 @@ export class PiAgentAdapter implements AgentProviderAdapter {
         agentDir: input.piAgentDir,
         settingsManager,
         ...createCarpusManagedResourceLoaderOptions(),
-        agentsFilesOverride: createCarpusProjectInstructionFilesOverride(input.projectInstructionFiles ?? []),
-        additionalSkillPaths: input.additionalSkillPaths ?? [],
-        skillsOverride: createCarpusSkillsOverride(input.additionalSkillPaths),
+        agentsFilesOverride: createCarpusProjectInstructionFilesOverride(input.sideChat ? [] : (input.projectInstructionFiles ?? [])),
+        additionalSkillPaths: input.sideChat ? [] : (input.additionalSkillPaths ?? []),
+        skillsOverride: input.sideChat ? () => ({ skills: [], diagnostics: [] }) : createCarpusSkillsOverride(input.additionalSkillPaths),
         ...(extensionFactories.length > 0 && { extensionFactories }),
         systemPromptOverride: () => appendWindowsBaseModeInstruction(input.systemPrompt, input.runtimeEnv),
       })

@@ -18,7 +18,7 @@ import * as React from 'react'
 import { flushSync, unstable_batchedUpdates } from 'react-dom'
 import { atom, useAtom, useAtomValue, useSetAtom, useStore } from 'jotai'
 import { toast } from 'sonner'
-import { CornerDownLeft, Square, Settings, X, Copy, Check, Brain, Sparkles, ListTodo } from 'lucide-react'
+import { CornerDownLeft, Square, Settings, X, Copy, Check, Brain, Sparkles, ListTodo, MessageSquarePlus } from 'lucide-react'
 import { ComposerAttachmentMenu } from './ComposerAttachmentMenu'
 import { ConversationReferenceChips } from './ConversationReferenceChips'
 import { ConversationReferenceDialog } from './ConversationReferenceDialog'
@@ -521,6 +521,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
   const sessionMetaModelId = sessionMeta?.modelId
   const hasSessionMeta = Boolean(sessionMeta)
   const isLegacyTranscript = sessionMeta?.legacyTranscript?.continuationRequired === true
+  const isSideChat = sessionMeta?.sideChat === true
   const agentChannelId = sessionMetaChannelId ?? sessionChannelMap.get(sessionId) ?? defaultChannelId
   const agentModelId = sessionMetaModelId ?? sessionModelMap.get(sessionId) ?? defaultModelId
   const [agentThinking, setAgentThinking] = useAtom(agentThinkingAtom)
@@ -739,15 +740,6 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       return next
     })
   }, [sessionId, setDraftHtmlMap])
-
-  const handleLocalComposerCommand = React.useCallback((text: string, editor: HTMLElement): boolean => {
-    if (text.trim().toLowerCase() !== '/theme') return false
-    themePickerReturnFocus.current = editor
-    setInputContent('')
-    setInputHtmlContent('')
-    setThemePickerOpen(true)
-    return true
-  }, [setInputContent, setInputHtmlContent])
 
   const createTodoForCurrentSession = React.useCallback(async (title: string, groupId: string, sourceText?: string): Promise<boolean> => {
     const normalizedTitle = title.trim()
@@ -3122,6 +3114,58 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
     }
   }, [sessionId, setAgentSessions, setSidePanelOpen, setSidePanelTabMap, setSideTemporaryAgentMap])
 
+  const sideChatCreating = React.useRef(false)
+  const handleOpenSideChat = React.useCallback(async () => {
+    if (sideChatCreating.current || embedded || isSideChat || isLegacyTranscript) return false
+    sideChatCreating.current = true
+    try {
+      const meta = await window.electronAPI.forkAgentSession({ sessionId, sideChat: true })
+      if (!meta.explorationSourceMessageId) throw new Error('侧聊缺少主线快照')
+      const sourceMessageId = meta.explorationSourceMessageId
+      setAgentSessions(prev => prev.some(item => item.id === meta.id) ? prev : [meta, ...prev])
+      setSideTemporaryAgentMap(prev => {
+        const next = new Map(prev)
+        const existing = prev.get(sessionId) ?? []
+        if (!existing.some(item => item.sessionId === meta.id)) next.set(sessionId, [...existing, {
+          sessionId: meta.id, sourceMessageId, sourceLabel: '主线快照 · 只读侧聊',
+        }])
+        return next
+      })
+      setSidePanelOpen(true)
+      setSidePanelTabMap(prev => new Map(prev).set(sessionId, getExplorationSidePanelTab(meta.id)))
+      return true
+    } catch (error) {
+      toast.error('未能创建侧聊', { description: error instanceof Error ? error.message : '请重试' })
+      return false
+    } finally {
+      sideChatCreating.current = false
+    }
+  }, [sessionId, embedded, isSideChat, isLegacyTranscript, setAgentSessions, setSideTemporaryAgentMap, setSidePanelOpen, setSidePanelTabMap])
+
+  const handleLocalComposerCommand = React.useCallback((text: string, editor: HTMLElement): boolean => {
+    const command = text.trim().toLowerCase()
+    if (command === '/side') {
+      if (embedded || isSideChat || isLegacyTranscript) {
+        toast.info('请从主线对话创建侧聊')
+        return true
+      }
+      // 创建期间保留原输入；失败、切换会话或用户继续编辑时不清空草稿。
+      void handleOpenSideChat().then(ok => {
+        if (ok && editor.isConnected && editor.textContent?.trim().toLowerCase() === '/side') {
+          setInputContent('')
+          setInputHtmlContent('')
+        }
+      })
+      return true
+    }
+    if (command !== '/theme') return false
+    themePickerReturnFocus.current = editor
+    setInputContent('')
+    setInputHtmlContent('')
+    setThemePickerOpen(true)
+    return true
+  }, [embedded, isSideChat, isLegacyTranscript, handleOpenSideChat, setInputContent, setInputHtmlContent])
+
   /** 快照回退：同一会话内回退到指定消息点，恢复文件 + 截断对话 */
   const [rewindTargetUuid, setRewindTargetUuid] = React.useState<string | null>(null)
 
@@ -3415,7 +3459,14 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
         </Tooltip>
       ),
     }] : []),
-    { key: 'permission-mode', node: <PermissionModeSelector sessionId={sessionId} /> },
+    { key: 'permission-mode', node: isSideChat ? <span className="px-2 text-xs text-muted-foreground">只读侧聊</span> : <PermissionModeSelector sessionId={sessionId} /> },
+    ...(!embedded && !isSideChat && !isLegacyTranscript && sessionMeta && !sessionMeta.isDraft ? [{
+      key: 'side-chat',
+      node: <Tooltip><TooltipTrigger asChild><Button type="button" variant="ghost" size="icon"
+        className={inputToolbarButtonClass} aria-label="新建侧聊" onClick={() => void handleOpenSideChat()}>
+        <MessageSquarePlus size={15} />
+      </Button></TooltipTrigger><TooltipContent>新建侧聊 /side（不打断主任务）</TooltipContent></Tooltip>,
+    }] : []),
     {
       key: 'thinking',
       node: (
@@ -3463,6 +3514,7 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
       ),
     },
   ], [
+    embedded, isSideChat, isLegacyTranscript, sessionMeta, handleOpenSideChat,
     planQuotaChannelId,
     planQuotaChannelUpdatedAt,
     stableChannel?.provider,
@@ -3644,12 +3696,12 @@ export function AgentView({ sessionId, embedded = false }: AgentViewProps): Reac
           onRetryInNewSession={handleRetryInNewSession}
           onRelinkProjectRoot={handleRelinkProjectRoot}
           onRestoreProjectRoot={handleOpenRestoreProjectRootDialog}
-          onFork={embedded || isLegacyTranscript ? undefined : handleFork}
+          onFork={embedded || isSideChat || isLegacyTranscript ? undefined : handleFork}
           onRewind={isLegacyTranscript ? undefined : handleRewindRequest}
           onCreateTodo={handleOpenReplyTodoDialog}
           onCompact={handleCompact}
           onAddHistoryQuote={handleAddHistoryQuote}
-          explorationEnabled={!embedded}
+          explorationEnabled={!embedded && !isSideChat}
           onAgentHistoryQuoteClick={handleAgentHistoryQuoteClick}
           historyQuoteNavigation={historyQuoteNavigation}
         />

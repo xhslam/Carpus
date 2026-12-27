@@ -2762,7 +2762,7 @@ export function registerIpcHandlers(): void {
       const session = await forkAgentSession(input)
       // Fork 直接在 session manager 内创建元数据，绕过 CREATE_SESSION 的镜像生命周期。
       // 将它作为新的桌面会话处理，确保 Pi fork 也会立即获得可双向续聊的飞书群。
-      feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
+      if (!session.sideChat) feishuBridgeManager.ensureSessionMirror(session).catch((error) => {
         console.error('[飞书 Session 镜像] 分叉会话建群失败:', error)
       })
       return session

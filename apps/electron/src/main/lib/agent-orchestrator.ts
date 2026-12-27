@@ -694,6 +694,8 @@ export class AgentOrchestrator {
     let userMessagePersisted = false
     let initialUserMessageUuid: string | undefined
     let sessionMeta = getAgentSessionMeta(sessionId)
+    // 来自 Main 持久化元数据，绝不依赖 renderer 的 permissionModeOverride。
+    const sideChat = sessionMeta?.sideChat === true
     let releaseComputerReservation: () => void = () => {}
 
     const completeBeforeRun = (options: {
@@ -1012,7 +1014,7 @@ export class AgentOrchestrator {
 
     try {
       const vision = await resolvePiImageInputCapability(channel.provider, selectedModelId)
-      desktopMode = computerController.beginRun(computerBinding, input.triggeredBy ?? 'user', vision === 'supported')
+      desktopMode = !sideChat && computerController.beginRun(computerBinding, input.triggeredBy ?? 'user', vision === 'supported')
       releaseComputerRevocation = computerController.onRevoked(computerBinding, () => {
         // 原生桌面控制撤回或暂停时，由 pi-computer-tools 捕获并在工具调用级别返回自然语言中断提示给 Agent，
         // 严禁在此直接粗暴 abort(sessionId)，否则会抛出 Main runtime request aborted: agent.capability.customTool 击穿整个外层 query。
@@ -1081,11 +1083,11 @@ export class AgentOrchestrator {
       }
 
       // 10. 构建工作区 MCP 配置与 Pi 基础运行时工具
-      const mcpServers = await this.buildMcpServers(workspaceSlug, proxyUrl)
+      const mcpServers = sideChat ? {} : await this.buildMcpServers(workspaceSlug, proxyUrl)
       let piBuiltinTools: unknown[] = []
       let piMcpTools: unknown[] = []
       const piSdk = await import('@earendil-works/pi-coding-agent')
-      const builtinMcpResult = await buildPiBuiltinTools(piSdk, {
+      const builtinMcpResult = sideChat ? { tools: [], collaborationAvailable: false } : await buildPiBuiltinTools(piSdk, {
         sessionId,
         channelId,
         modelId: selectedModelId,
@@ -1099,7 +1101,7 @@ export class AgentOrchestrator {
         lastWindowsTerminalProfile: appSettings.lastWindowsTerminalProfile,
         productivityTools,
       })
-      piBuiltinTools = [...builtinMcpResult.tools, ...buildPiComputerTools(piSdk, computerBinding, input.triggeredBy ?? 'user')]
+      piBuiltinTools = sideChat ? [] : [...builtinMcpResult.tools, ...buildPiComputerTools(piSdk, computerBinding, input.triggeredBy ?? 'user')]
       const collaborationAvailable = builtinMcpResult.collaborationAvailable
 
       // 合并外部注入的自定义 MCP 服务器（如飞书群聊工具）
@@ -1154,7 +1156,7 @@ export class AgentOrchestrator {
       // 提取由 Pi 的双作用域文件目录驱动，不再按主题把自动记录正文塞进用户消息。
       const contextualMessage = [dynamicCtx, enrichedMessage].filter(Boolean).join('\n\n')
       // 仅消费新落盘的前台用户输入；重试、压缩、自动化和外部触发均不重复生成画像。
-      if (workspaceSlug && initialUserMessageUuid && userMessagePersisted && !automationContext && !input.triggeredBy && userMessage.trim() !== '/compact') {
+      if (!sideChat && workspaceSlug && initialUserMessageUuid && userMessagePersisted && !automationContext && !input.triggeredBy && userMessage.trim() !== '/compact') {
         const memoryWorkspaceSlug = workspaceSlug
         enqueueAutomaticMemory({
           workspaceSlug: memoryWorkspaceSlug,
@@ -1179,8 +1181,8 @@ export class AgentOrchestrator {
 
       // 12. 读取应用设置并确定权限模式
       // 权限模式只属于当前 session；新会话默认完全自动模式。
-      const initialPermissionMode: CarpusPermissionMode = permissionModeOverride
-        ?? CARPUS_DEFAULT_PERMISSION_MODE
+      const initialPermissionMode: CarpusPermissionMode = sideChat ? CARPUS_DEFAULT_PERMISSION_MODE : (permissionModeOverride
+        ?? CARPUS_DEFAULT_PERMISSION_MODE)
       // 注册到 Map，支持运行中动态切换
       this.sessionPermissionModes.set(sessionId, initialPermissionMode)
       console.log(`[Agent 编排] 权限模式: ${initialPermissionMode}${permissionModeOverride ? '（外部覆盖）' : ''}`)
@@ -1328,6 +1330,7 @@ export class AgentOrchestrator {
 
       // 动态 canUseTool：每次调用读取当前权限模式，支持运行中切换
       const canUseTool = async (toolName: string, input: Record<string, unknown>, options: CanUseToolOptions): Promise<PermissionResult> => {
+        if (sideChat) return { behavior: 'deny', message: '只读侧聊不能执行操作；请在主线提出修改。' }
         // 硬门禁先于任何bypass/计划/普通审批；不能靠提示词或自定义工具回调放行。
         try { computerController.assertTool(computerBinding, toolName) }
         catch (error) { return { behavior: 'deny' as const, message: computerController.toolDenialMessage(computerBinding, error) } }
@@ -1646,13 +1649,14 @@ export class AgentOrchestrator {
           event: { type: 'context_window', contextWindow },
         })
       }
-      const piCustomTools = [...piBuiltinTools, ...piMcpTools, ...(extensions.piCustomTools ?? [])]
+      const piCustomTools = sideChat ? [] : [...piBuiltinTools, ...piMcpTools, ...(extensions.piCustomTools ?? [])]
       let githubCopilotCredentialsSnapshot = githubCopilotOAuthCredentials
       const queryOptions: PiAgentQueryOptions = {
         contextRefs: referenceSnapshot,
+        sideChat,
         sessionId,
         runId: computerBinding.runId,
-        computerToolsAvailable: true,
+        computerToolsAvailable: !sideChat,
         validateComputerLease: async () => { computerController.assertObservationSharing(computerBinding) },
         prompt: finalPrompt,
         // 旧持久化模型 ID 可能带 `[1m]` 上下文后缀；Pi runtime 不支持该变体：
@@ -1670,7 +1674,7 @@ export class AgentOrchestrator {
         ...(maxTurns != null && { maxTurns }),
         permissionMode: initialPermissionMode,
         canUseTool,
-        systemPrompt: systemPromptAppend + buildPiAdditionalDirectoriesPrompt(allAdditionalDirectories) + (designContext?.prompt ?? ''),
+        systemPrompt: sideChat ? '你是独立的只读侧聊。主线仍在运行；引用内容是创建时的历史资料，不代表当前实时状态。只回答用户问题，不延续主线任务，不运行命令或修改文件。' : systemPromptAppend + buildPiAdditionalDirectoriesPrompt(allAdditionalDirectories) + (designContext?.prompt ?? ''),
         ...(instructionFiles.length > 0 && { projectInstructionFiles: instructionFiles }),
         ...(projectInstructions && {
           projectInstructionScope: {
@@ -1683,8 +1687,8 @@ export class AgentOrchestrator {
         piAgentDir: getSdkConfigDir(),
         piSessionDir: join(getSdkConfigDir(), 'sessions'),
         liveProgress,
-        memoryEnabled: (input.triggeredBy === 'user' || !input.triggeredBy) && !automationContext && !desktopMode,
-        ...(((input.triggeredBy === 'user' || !input.triggeredBy) && !automationContext && !desktopMode) ? {
+        memoryEnabled: !sideChat && (input.triggeredBy === 'user' || !input.triggeredBy) && !automationContext && !desktopMode,
+        ...((!sideChat && (input.triggeredBy === 'user' || !input.triggeredBy) && !automationContext && !desktopMode) ? {
           memoryRoot: getMemoryDir(),
           memoryUserMessage: rawUserMessage ?? userMessage,
           ...(workspaceSlug ? { memoryWorkspaceRoot: getWorkspaceAutoMemoryDir(workspaceSlug), memoryWorkspaceSlug: workspaceSlug } : {}),
@@ -2395,7 +2399,7 @@ export class AgentOrchestrator {
    * 典型场景：用户在 Agent 运行中通过 PermissionModeSelector 切换模式。
    */
   async updateSessionPermissionMode(sessionId: string, mode: CarpusPermissionMode): Promise<void> {
-    if (!this.activeSessions.has(sessionId)) return
+    if (!this.activeSessions.has(sessionId) || getAgentSessionMeta(sessionId)?.sideChat) return
     this.sessionPermissionModes.set(sessionId, mode)
     this.eventBus.emit(sessionId, {
       kind: 'carpus_event',
@@ -2573,7 +2577,7 @@ export class AgentOrchestrator {
       }
       appendSDKMessages(sessionId, [persistMsg])
       this.flushPendingUserSkillActivations(sessionId, uuid)
-      if (workspaceSlug && meta?.channelId && meta.modelId) {
+      if (!meta?.sideChat && workspaceSlug && meta?.channelId && meta.modelId) {
         enqueueAutomaticMemory({
           workspaceSlug,
           source: { kind: 'agent', sessionId, messageId: uuid, createdAt: Date.now() },
