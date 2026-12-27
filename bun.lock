@@ -37,7 +37,7 @@
     },
     "apps/electron": {
       "name": "@carpus/electron",
-      "version": "0.19.343",
+      "version": "0.19.349",
       "dependencies": {
         "@codemirror/commands": "6.11.0",
         "@codemirror/lang-markdown": "6.5.2",
@@ -210,7 +210,7 @@
     },
     "packages/shared": {
       "name": "@carpus/shared",
-      "version": "0.1.140",
+      "version": "0.1.141",
       "devDependencies": {
         "typescript": "^5.0.0",
       },

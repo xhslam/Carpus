@@ -797,6 +797,8 @@ export interface AgentSessionMeta {
   forkSourceDir?: string
   /** Pi `/tree` 探索分支所属的主线会话；仅探索分支设置，普通 fork 保持 undefined。 */
   explorationParentSessionId?: string
+  /** 运行中临时侧聊：仅交流/阅读已引用历史，不能执行工具。由 Main 创建，不能由 renderer 修改。 */
+  sideChat?: true
   /** Pi `/tree` 探索分支的 assistant 分叉锚点。 */
   explorationSourceMessageId?: string
   /** 用户可读的分叉来源，用于重新打开探索分支时恢复上下文提示。 */
@@ -1604,6 +1606,8 @@ export interface ForkSessionInput {
   modelId?: string
   /** 标记为 Pi `/tree` 探索分支，并持久化其在主线中的来源，供关闭后重新打开。 */
   explorationSourceLabel?: string
+  /** 在当前主线的已落盘快照上创建独立只读侧聊，不暂停主任务。 */
+  sideChat?: true
 }
 
 /** 快照回退输入（同一会话内回退到指定点） */

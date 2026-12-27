@@ -459,6 +459,7 @@ export function createAgentSession(
   agentCwdMode?: AgentCwdMode,
   sessionWorkbenchLayout?: SessionWorkbenchLayout,
   isDraft?: boolean,
+  sideChat?: true,
 ): AgentSessionMeta {
   const index = readIndex()
   const now = Date.now()
@@ -476,6 +477,7 @@ export function createAgentSession(
     sessionWorkbenchLayout: workspaceId ? sessionWorkbenchLayout ?? 'root' : undefined,
     // 仅由会话入口显式创建的临时输入会话设置；必须跨重启保留。
     isDraft: isDraft || undefined,
+    ...(sideChat ? { sideChat: true as const } : {}),
     // 新会话继承已持久化的全局思考偏好，之后仍可按会话单独调整。
     reasoningLevel: defaultThinkingLevel,
     createdAt: now,
@@ -708,7 +710,7 @@ export function updateAgentSessionMeta(
 
   const existing = index.sessions[idx]!
   // 安全约束：通用 updateAgentSessionMeta 严禁绕过 contextRefs 权威校验与快照冻结
-  const { contextRefs: _ignored, ...sanitizedUpdates } = (updates as Record<string, unknown>)
+  const { contextRefs: _ignored, sideChat: _immutableSideChat, ...sanitizedUpdates } = (updates as Record<string, unknown>)
   const updateKeys = Object.keys(sanitizedUpdates)
   // 星标只是侧栏的视觉标记，不应改变会话的新鲜度或归档状态。
   const isStarredOnly = updateKeys.every((key) => key === 'starred')
@@ -904,7 +906,32 @@ export async function forkAgentSession(input: ForkSessionInput): Promise<AgentSe
   if (sourceMeta.legacyTranscript) {
     throw new Error('历史 Claude transcript 为只读，不能分叉；请新建 Pi 会话继续')
   }
+  if (sourceMeta.sideChat) throw new Error('只读侧聊不能再分叉')
+  if (input.sideChat === true) return createSideChat(sourceMeta)
   return forkPiAgentSession(sourceMeta, input)
+}
+
+/** 只读取主线的完整落盘记录，绝不操作正在运行的 Pi SessionManager。
+ * 引用快照复用现有预算、脱敏及身份校验；新会话单独持久化，不复制主工作区。
+ */
+function createSideChat(source: AgentSessionMeta): AgentSessionMeta {
+  const meta = createAgentSession('侧聊', source.channelId, source.workspaceId, source.modelId, 'session', undefined, false, true)
+  try {
+    const [ref] = updateAgentContextRefs(meta.id, [{
+      refId: '', sourceConversationId: source.id, sourceProjectId: '', titleAtAttach: '', mode: 'snapshot',
+    }])
+    if (!ref?.snapshotUpToMessageId) throw new Error('主线尚无已保存消息，请在消息落盘后重试')
+    return updateAgentSessionMeta(meta.id, {
+      explorationParentSessionId: source.id,
+      explorationSourceMessageId: ref.snapshotUpToMessageId,
+      explorationSourceLabel: '主线快照 · 只读侧聊',
+      reasoningLevel: source.reasoningLevel,
+      openAIThinkingLevel: source.openAIThinkingLevel,
+    })
+  } catch (error) {
+    try { deleteAgentSession(meta.id) } catch { /* 保留原始异常 */ }
+    throw error
+  }
 }
 
 /**
